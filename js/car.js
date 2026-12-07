@@ -7,6 +7,7 @@ import { buildGarage } from './garage.js';
 import { buildModel } from './model.js';
 import { cloneMaterial, isClipped } from './detail.js';
 
+const GLASS_PARTS = new Set(['side_window', 'windshield', 'rear_window']);
 const LEVEL_COLORS = { bad: '#ff5a5f', warn: '#f5b83d', ok: '#34c77b' };
 
 export class CarViewer {
@@ -113,7 +114,7 @@ export class CarViewer {
     this.plateTex = new THREE.CanvasTexture(document.createElement('canvas'));
     this.plateTex.colorSpace = THREE.SRGBColorSpace;
     this.plateTex.anisotropy = 8;
-    const { panels, wheels } = buildModel({
+    const { panels, wheels, power } = buildModel({
       car: this.car,
       bodyColor,
       plateTex: this.plateTex,
@@ -122,6 +123,8 @@ export class CarViewer {
     });
     this.panels = panels;
     this.wheels = wheels;
+    // POWER switch: press animation + screens that light up (see pressPower)
+    this.power = power ? { ...power, on: false, level: 0, pressT: 1, rest: power.cap.position.clone() } : null;
     this.setBodyColor(bodyColor);
 
     // ---- markers (status dots shown over parts) ----
@@ -213,6 +216,7 @@ export class CarViewer {
 
   #toggleAt(cx, cy) {
     this.#rayFrom(cx, cy);
+    if (this.#powerHit()) return false; // a double tap on the POWER switch is a press (#pick), not the door
     const hit = this.#hits().find((h) => !h.object.isSprite);
     let id = null;
     for (let o = hit?.object; o && !id; o = o.parent) id = o.userData.panelId || null;
@@ -237,12 +241,32 @@ export class CarViewer {
     // markers first (they are drawn on top)
     const markers = [...this.parts.values()].map((p) => p.marker).filter((m) => m && m.visible);
     let hit = this.raycaster.intersectObjects(markers, false)[0];
+    // the POWER switch is a push button, not a record part: press it and keep the panel closed
+    if (!hit && this.#powerHit()) { this.pressPower(); return; }
     if (!hit) hit = this.#hits()[0];
     let id = hit?.object.userData.partId || null;
     // the engine bay is only shown once the hood has been opened (double tap); a single tap on the closed hood is the body
     if (id === 'engine' && this.panels?.has('hood') && this.panels.get('hood').target < 0.5 && !hit?.object.isSprite) id = 'body';
     this.select(id);
     this.onSelect(id);
+  }
+
+  // true when the current ray reaches the POWER switch first (looking through the window glass is fine)
+  #powerHit() {
+    if (!this.power) return false;
+    const solid = this.#hits().find((h) => !GLASS_PARTS.has(h.object.userData.partId));
+    return solid?.object.userData.partId === 'power-switch';
+  }
+
+  /** Presses the POWER switch: the button dips in and springs back, and the power toggles ON / OFF. */
+  pressPower() {
+    const pw = this.power;
+    if (!pw) return;
+    pw.pressT = 0;
+    pw.on = !pw.on;
+    if (pw.on) pw.refresh?.(); // navigation clock shows the current time
+    this.controls.autoRotate = false;
+    this.onPower?.(pw.on);
   }
 
   // ray hits on the car, skipping the openings cut into the paint by the shader (grille, lamps,
@@ -419,6 +443,10 @@ export class CarViewer {
 
   #tick() {
     const t = this.clock.getElapsedTime();
+    const dt = Math.min(0.1, t - (this._lastT ?? t));
+    this._lastT = t;
+    this.#tickPower(dt);
+    this.#tickPeek();
     for (const p of this.parts.values()) {
       if (p.marker?.visible) {
         const k = p.marker.userData.level === 'bad' ? 3.2 : 2;
@@ -455,6 +483,53 @@ export class CarViewer {
     this.controls.update();
     this.garage?.userData.update(this.camera);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  // POWER switch: dip of the button (about 0.3 s) and the screens fading in / out
+  #tickPower(dt) {
+    const pw = this.power;
+    if (!pw) return;
+    if (pw.pressT < 1) {
+      pw.pressT = Math.min(1, pw.pressT + dt / 0.32);
+      // in quickly, hold, spring back
+      const k = pw.pressT < 0.3 ? pw.pressT / 0.3 : pw.pressT < 0.55 ? 1 : 1 - (pw.pressT - 0.55) / 0.45;
+      pw.cap.position.copy(pw.rest).addScaledVector(pw.axis, -pw.depth * Math.max(0, k));
+    }
+    const goal = pw.on ? 1 : 0;
+    if (pw.level === goal && pw.applied === goal) return;
+    // switching on waits until the button has bottomed out; the screens come up over ~0.5 s
+    if (!pw.on || pw.pressT > 0.3) pw.level += (goal - pw.level) * Math.min(1, dt * (pw.on ? 6 : 9));
+    if (Math.abs(goal - pw.level) < 0.003) pw.level = goal;
+    const set = (mesh, v) => {
+      mesh.material.emissiveIntensity = v;
+      mesh.userData.baseEmissiveIntensity = v; // keeps the level when a part highlight is reset
+    };
+    for (const sc of pw.screens) set(sc.mesh, sc.max * pw.level);
+    set(pw.face, 2.2 * pw.level); // blue light in the POWER lettering and round the face
+    pw.applied = pw.level;
+  }
+
+  // With a door open the camera may come closer (down to ~1.7 m from the centre) to look into the
+  // cabin, as long as it stays outside the body; once every door is shut it eases back out.
+  #tickPeek() {
+    if (!this.panels || this.camLimits === false) return;
+    let open = false;
+    for (const [id, p] of this.panels) if (id.startsWith('door') && p.target > 0.5) open = true;
+    let goal = 3.2;
+    if (open) {
+      const o = this.controls.target, d = this.camera.position.clone().sub(o).normalize();
+      // distance along d to leave a box around the body (+ a little room)
+      const lo = [-2.5, -1, -1.0], hi = [2.4, 1.55, 1.0], O = [o.x, o.y, o.z], D = [d.x, d.y, d.z];
+      let tExit = Infinity;
+      for (let k = 0; k < 3; k++) {
+        if (Math.abs(D[k]) < 1e-6) continue;
+        tExit = Math.min(tExit, ((D[k] > 0 ? hi[k] : lo[k]) - O[k]) / D[k]);
+      }
+      goal = THREE.MathUtils.clamp(tExit + 0.45, 1.7, 3.2);
+    }
+    const c = this.controls;
+    if (goal < c.minDistance) c.minDistance = goal;
+    else if (goal > c.minDistance) c.minDistance = Math.min(goal, c.minDistance + Math.max(0.01, (goal - c.minDistance) * 0.08));
   }
 }
 

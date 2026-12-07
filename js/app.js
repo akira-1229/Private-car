@@ -66,6 +66,8 @@ viewer.onPanel = (id, open, label) => {
   if (id === 'hood' && open) { viewer.select('engine'); openPart('engine'); }
   else if (id === 'hood' && currentView?.id === 'engine') closePanel();
 };
+// POWER switch (right of the steering wheel): a push gimmick only — no record panel
+viewer.onPower = (on) => toast(on ? '⏻ 電源を入れました（POWER ON）' : '⏻ 電源を切りました（POWER OFF）', 1800);
 let toastTimer = 0;
 function toast(msg, ms = 1400) {
   const el = $('#toast');

@@ -13,6 +13,9 @@ import { mergeGeometries } from '../vendor/utils/BufferGeometryUtils.js';
 import {
   hEmblem, chromeLettering, chromeMaterial, badgeBlackMaterial, hybridBadge, hybridBlueMaterial, smokedChromeMaterial,
 } from './emblem.js';
+import {
+  interiorMaterials, buildCabin, buildDoorTrim, trunkMatMaterial, gooseneckHinges,
+} from './interior.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
@@ -115,6 +118,7 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
   const plateFace = new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.5 });
   const plateLight = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e0, emissiveIntensity: 1.2 });
   const mirrorGlass = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, metalness: 1, roughness: 0.04 });
+  const IM = interiorMaterials(envMap); // cabin materials (js/interior.js)
 
   // ---------------- shell ----------------
   const g = buildBody();
@@ -137,7 +141,11 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
   liningMesh.userData.noGlow = true;
   liningMesh.userData.shell = true;
   body.add(liningMesh);
-  const underMesh = new THREE.Mesh(g.under, darkMat);
+  // the underside loft humps up over the rear axle into the cabin (y ~0.6 under the rear seat):
+  // cut it away inside the cabin so it does not cover the seats (the floor is the interior carpet)
+  const CABIN = exprRegion('P.x > -1.75 && P.x < 0.62 && P.y > 0.36 && az < 0.6',
+    (p) => p.x > -1.75 && p.x < 0.62 && p.y > 0.36 && Math.abs(p.z) < 0.6);
+  const underMesh = new THREE.Mesh(g.under, clipMaterial(darkMat.clone(), { cut: [CABIN] }));
   underMesh.userData.noGlow = true;
   underMesh.userData.shell = true;
   body.add(underMesh);
@@ -693,14 +701,9 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
         door.add(btn);
       }
     }
-    // inner door trim: armrest and pull handle
-    const ip = probe.side(d.front ? 0.15 : -0.75, 0.7, -0.06, d.sd);
-    if (ip) {
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(d.front ? 0.5 : 0.38, 0.05, 0.06), new THREE.MeshStandardMaterial({ color: 0x2a2c30, roughness: 0.7 }));
-      arm.position.copy(ip.p);
-      door.add(arm);
-    }
     part('body', door, null, inner);
+    // inner door trim (leather / stitched suede / armrest with switches / handle / pocket), swings with the door
+    part('interior', bake(buildDoorTrim(d, probe, IM, beltAt, id === 'door_fr')), null, inner);
     // window glass moves with the door
     const gm = new THREE.Mesh(subsetGeo(g.side, (p) => d.glass.js(p)), clipMaterial(glassMat.clone(), { keep: d.glass }));
     gm.renderOrder = 2;
@@ -787,11 +790,13 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
       const hb = conform(hybridBadge(0.115, hybridMats), lidHit(0.49));
       if (hb) { hb.name = 'hybridBadgeRear'; lid.add(hb); }
     }
+    // gooseneck hinges under the lid (they swing up with it, as in the photo of the open trunk)
+    lid.add(gooseneckHinges(trunkHinge[0], trunkHinge[1], IM));
     part('body', lid, null, trunk.inner);
     panels.set('trunk', { pivot: trunk.pivot, label: 'トランク', t: 0, target: 0, axis: V(0, 0, 1), angle: THREE.MathUtils.degToRad(-72) });
     trunk.pivot.userData.panelId = 'trunk';
     // boot floor
-    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.03, 1.2), new THREE.MeshStandardMaterial({ color: 0x2b2d31, roughness: 0.95 }));
+    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.03, 1.2), trunkMatMaterial()); // ribbed tray mat
     boot.position.set(-2.1, 0.62, 0);
     body.add(boot);
   }
@@ -1214,37 +1219,17 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
   part('mirror', new THREE.Group(), [0.48, 1.17, 1.07]);
 
   // =============================================================================================
-  // INTERIOR (seen through the glass and the open doors)
+  // INTERIOR (seen through the glass and the open doors) — js/interior.js, from photos of the car
   // =============================================================================================
+  let power = null;
   {
-    const cabin = new THREE.Group();
-    const seatMat = new THREE.MeshStandardMaterial({ color: 0x1a1b1e, roughness: 0.85 });
-    const dashMat = new THREE.MeshStandardMaterial({ color: 0x111215, roughness: 0.7 });
-    const accent = new THREE.MeshStandardMaterial({ color: 0x5a5d63, metalness: 0.8, roughness: 0.3 });
-    const screen = new THREE.MeshStandardMaterial({ color: 0x0a1522, emissive: 0x1d3a66, emissiveIntensity: 0.6, roughness: 0.2 });
-    const add = (m, x, y, z, rx = 0, ry = 0, rz = 0) => { m.position.set(x, y, z); m.rotation.set(rx, ry, rz); cabin.add(m); return m; };
-    const carpet = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.04, 1.5), new THREE.MeshStandardMaterial({ color: 0x1c1d20, roughness: 1 }));
-    add(carpet, -0.45, 0.33, 0);
-    for (const z of [0.37, -0.37]) {
-      add(new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.5), seatMat), -0.12, 0.47, z);
-      add(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.62, 0.48), seatMat), -0.42, 0.8, z, 0, 0, 0.22);
-      add(new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.26), seatMat), -0.52, 1.18, z, 0, 0, 0.18);
-    }
-    add(new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 1.38), seatMat), -1.08, 0.47, 0);
-    add(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.55, 1.38), seatMat), -1.36, 0.78, 0, 0, 0, 0.3);
-    for (const z of [0.45, 0, -0.45]) add(new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.13, 0.24), seatMat), -1.47, 1.1, z, 0, 0, 0.25);
-    add(new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.2, 1.52), dashMat), 0.55, 0.86, 0);
-    add(new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.05, 1.5), dashMat), 0.42, 0.97, 0, 0, 0, -0.25);
-    add(new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.13, 0.2), screen), 0.34, 1.04, 0, 0, 0, 0.25);
-    add(new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.09, 0.3), screen), 0.4, 0.98, 0.37, 0, 0, 0.25);
-    add(new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.18, 0.2), dashMat), 0.05, 0.5, 0);
-    add(new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.008, 1.5), accent), 0.36, 0.9, 0);
-    // steering wheel (right-hand drive)
-    const sw = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.016, 10, 36), dashMat);
-    add(sw, 0.2, 0.88, 0.37, 0, Math.PI / 2, 0).rotateX(-0.42);
-    add(new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.04, 20), accent), 0.21, 0.88, 0.37, 0, 0, Math.PI / 2 - 0.42);
-    add(new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.3, 12), dashMat), 0.34, 0.84, 0.37, 0, 0, Math.PI / 2 - 0.42);
+    const { cabin, screens, power: pw } = buildCabin(IM, { envMap });
     part('interior', bake(cabin));
+    // the screens stay separate meshes: they light up when the POWER switch is pressed
+    for (const s of screens) part('interior', s.mesh);
+    // the POWER switch has its own tap target: tapping it presses it (no record panel)
+    part('power-switch', pw.switchGroup);
+    power = { ...pw, screens };
   }
 
   // =============================================================================================
@@ -1276,7 +1261,7 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
     part(id, w, [x, WHEELS.r + 0.05, sd * 1.04]);
   }
 
-  return { panels, wheels, paint };
+  return { panels, wheels, paint, power };
 }
 
 // 18-inch wheel: face on +Z (mirrored for the left side)
