@@ -19,6 +19,7 @@ export const PARTS = {
   taillight: { label: 'テールランプ・後方灯火', words: ['テール', 'ブレーキランプ', 'ブレーキライト', 'バックランプ', 'リアランプ', 'リヤランプ', 'ナンバー灯', 'ハザード'] },
   mirror: { label: 'ミラー', words: ['ミラー'] },
   fuel: { label: '給油履歴', words: ['給油', 'ガソリン', '燃料', 'レギュラー', 'ハイオク', '軽油', '燃費'] },
+  // 車内・装備: matched by these words, but its records are shown under engine (点検整備), see interpret()
   interior: { label: '車内・装備', words: ['エアコン', '車内', '室内', 'シート', 'ベルト類', 'シートベルト', 'ホーン', 'クラクション', 'ルームランプ', 'ナビ', 'テレビ', 'TV', 'ETC', 'エアバッグ', 'ハンドル', 'メーター', '発炎筒', 'スマートキー', '鍵'], exclude: ['レシート', 'キーパー'] },
 };
 export const GENERAL = { id: 'general', label: '車両全般（車検・保険など）' };
@@ -204,6 +205,9 @@ export function interpret(table, today = new Date()) {
       if (/点検|整備/.test(cat)) parts = ['engine', ...parts.filter((id) => id !== 'engine')];
       if (/洗車|清掃/.test(cat)) parts = ['body', ...parts];
     }
+    // 車内・装備 records (A/C, seats, navigation, ...) are kept with the 点検整備 (engine bay / maintenance)
+    // records: the seats are for getting in, so the cabin has no record panel of its own
+    if (parts.includes('interior')) parts = [...new Set(parts.map((id) => (id === 'interior' ? 'engine' : id)))];
     const shop = [col.shop >= 0 ? headers.map((h, i) => (HEADER_RX.shop.test(h) ? r[i] : '')).filter((v) => v && !EMPTY.test(v)).join(' ') : ''][0];
     const title = [get('part'), get('item')].filter(Boolean).join(' / ') || r.find(Boolean) || '(無題)';
     const sub = [get('date').replace(/\s+/g, ' '), shop].filter(Boolean).join(' ・ ');

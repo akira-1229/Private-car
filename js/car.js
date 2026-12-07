@@ -10,9 +10,21 @@ import { cloneMaterial, isClipped } from './detail.js';
 const GLASS_PARTS = new Set(['side_window', 'windshield', 'rear_window']);
 // tap targets that are pushed / touched instead of opening the record panel (driver mode only)
 const isControl = (id) => id === 'power-switch' || (typeof id === 'string' && id.startsWith('ctl-'));
-// driver's seat (right-hand drive) and the driver's eye point, car space (metres)
-const DRIVER_EYE = new THREE.Vector3(-0.27, 1.13, 0.37);
-const EXIT_POINT = new THREE.Vector3(-0.2, 1.2, 1.95); // just outside the driver's door (the camera path goes through it)
+// the four seats one can get into (right-hand drive, +Z = right side), car space (metres):
+// eye point, the door on that side, a point just outside it (the camera path goes through it),
+// the first look direction (yaw > 0 turns left) and the look-around limits (wider towards the own door,
+// so the open door and the ground beyond it can be seen to get out)
+const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+const SEATS = {
+  driver: { label: '運転席', door: 'door_fr', eye: V3(-0.27, 1.13, 0.37), exit: V3(-0.2, 1.2, 1.95), yaw: 0.12, pitch: -0.36, yawMin: -1.75, yawMax: 1.45,
+    box: { x: [-0.5, 0.13], z: [0.14, 0.62] } },
+  passenger: { label: '助手席', door: 'door_fl', eye: V3(-0.27, 1.13, -0.37), exit: V3(-0.2, 1.2, -1.95), yaw: -0.15, pitch: -0.24, yawMin: -1.45, yawMax: 1.75,
+    box: { x: [-0.5, 0.13], z: [-0.62, -0.14] } },
+  rear_right: { label: '後部座席（右）', door: 'door_rr', eye: V3(-1.2, 1.07, 0.37), exit: V3(-1.0, 1.15, 1.95), yaw: 0.2, pitch: -0.1, yawMin: -1.75, yawMax: 1.2,
+    box: { x: [-1.62, -0.8], z: [0.14, 0.68] } },
+  rear_left: { label: '後部座席（左）', door: 'door_rl', eye: V3(-1.2, 1.07, -0.37), exit: V3(-1.0, 1.15, -1.95), yaw: -0.2, pitch: -0.1, yawMin: -1.2, yawMax: 1.75,
+    box: { x: [-1.62, -0.8], z: [-0.68, -0.14] } },
+};
 const LEVEL_COLORS = { bad: '#ff5a5f', warn: '#f5b83d', ok: '#34c77b' };
 
 export class CarViewer {
@@ -133,7 +145,8 @@ export class CarViewer {
     // cockpit state (driver mode controls): climate on / off, selected gear, CarPlay on the navigation
     this.cockpit = { ac: true, gear: 'P', carplay: false };
     this.presses = []; // running press animations of the cockpit keys
-    this.driver = { active: false, anim: null, yaw: 0.12, pitch: -0.36 };
+    // seated mode (any of the four seats; the cockpit controls only work from the driver's seat)
+    this.driver = { active: false, seat: null, anim: null, yaw: 0.12, pitch: -0.36 };
     this.#collectLamps();
     this.setBodyColor(bodyColor);
 
@@ -215,8 +228,8 @@ export class CarViewer {
       if (!down || !e.isPrimary || !this.driver.active || this.driver.anim) return;
       const dx = e.clientX - down.lx, dy = e.clientY - down.ly;
       down.lx = e.clientX; down.ly = e.clientY;
-      const k = 0.0045;
-      this.driver.yaw = THREE.MathUtils.clamp(this.driver.yaw + dx * k, -1.2, 1.45);
+      const k = 0.0045, st = SEATS[this.driver.seat];
+      this.driver.yaw = THREE.MathUtils.clamp(this.driver.yaw + dx * k, st.yawMin, st.yawMax);
       this.driver.pitch = THREE.MathUtils.clamp(this.driver.pitch + dy * k, -1.05, 0.45);
       this.onInteract?.();
     });
@@ -229,14 +242,26 @@ export class CarViewer {
       const now = performance.now(), x = e.clientX, y = e.clientY;
       if (this.driver.active) {
         if (this.driver.anim) return;
-        // seated: a tap on a control works at once (no wait for a double tap)
+        // seated: a tap on a control works at once (no wait for a double tap) — from the driver's seat only
         const ctl = this.#controlAt(x, y);
-        if (ctl) { last = null; clearTimeout(pending); this.pressControl(ctl); return; }
-        // a double tap on the driver's seat gets out; on a door it opens / closes it as usual
+        if (ctl) {
+          last = null; clearTimeout(pending);
+          if (this.driver.seat === 'driver') this.pressControl(ctl);
+          else this.onHint?.('機器は運転席に座っているときだけ操作できます');
+          return;
+        }
+        // double tap: outside the car gets out (own door open); on a door it opens / closes it as usual;
+        // on a seat nothing happens (a double tap on a seat only gets in)
         if (last && now - last.t < 320 && Math.hypot(x - last.x, y - last.y) < 40) {
           last = null;
-          if (this.#seatAt(x, y)) this.exitDriver();
-          else this.#toggleAt(x, y);
+          if (this.#seatAt(x, y)) return;
+          if (this.#outsideAt(x, y)) {
+            const st = SEATS[this.driver.seat];
+            if (this.panels?.get(st.door)?.target > 0.5) this.exitDriver();
+            else this.onHint?.('ドアを開けてから車外をダブルタップで降りられます');
+            return;
+          }
+          this.#toggleAt(x, y);
           return;
         }
         last = { t: now, x, y };
@@ -246,7 +271,13 @@ export class CarViewer {
       if (this.panels && last && now - last.t < 320 && Math.hypot(x - last.x, y - last.y) < 40) {
         clearTimeout(pending);
         last = null;
-        if (this.#seatAt(x, y)) { this.enterDriver(); return; }
+        const seat = this.#seatAt(x, y);
+        if (seat) {
+          // the seat's own door open: get in; seen with its door shut (through another door): open that door
+          if (this.panels.get(SEATS[seat].door)?.target > 0.5) this.enterDriver(seat);
+          else this.togglePanel(SEATS[seat].door, true);
+          return;
+        }
         if (!this.#toggleAt(x, y)) this.#pick(x, y);
         return;
       }
@@ -271,17 +302,37 @@ export class CarViewer {
     return isControl(id) ? id : null;
   }
 
-  /** true when a point (car space) lies on the driver's seat: cushion, backrest or headrest */
-  static onDriverSeat(p) {
-    return p.x > -0.5 && p.x < 0.13 && p.z > 0.14 && p.z < 0.62 && p.y > 0.4 && p.y < 1.32;
+  /** which seat (key of SEATS) a point (car space) lies on: cushion, backrest or headrest; null if none */
+  static seatOf(p) {
+    if (p.y < 0.4 || p.y > 1.32) return null;
+    for (const [k, st] of Object.entries(SEATS)) {
+      if (p.x > st.box.x[0] && p.x < st.box.x[1] && p.z > st.box.z[0] && p.z < st.box.z[1]) return k;
+    }
+    return null;
   }
 
-  // the driver's seat seen directly (an open door, or from inside) — not through a window
+  // the seat seen directly (an open door, or from inside) — not through a window
   #seatAt(cx, cy) {
     const h = this.#firstHit(cx, cy);
-    if (!h || h.object.userData.partId !== 'interior') return false;
+    if (!h || h.object.userData.partId !== 'interior') return null;
     const p = this.car.worldToLocal(h.point.clone());
-    return CarViewer.onDriverSeat(p);
+    return CarViewer.seatOf(p);
+  }
+
+  // only see-through glass of the car under the finger (ground, garage, sky beyond) — "outside the car".
+  // The windscreen, the rear window, fixed side glass and the window of an open door are looked through;
+  // the window of a closed door is not (a double tap there opens / closes that door, as before).
+  #outsideAt(cx, cy) {
+    this.#rayFrom(cx, cy);
+    for (const h of this.#hits()) {
+      const id = h.object.userData.partId;
+      if (id === 'windshield' || id === 'rear_window') continue;
+      if (id !== 'side_window') return false;
+      let door = null;
+      for (let o = h.object; o && !door; o = o.parent) door = o.userData.panelId || null;
+      if (door && !(this.panels?.get(door)?.target > 0.5)) return false;
+    }
+    return true;
   }
 
   #rayFrom(cx, cy) {
@@ -341,6 +392,8 @@ export class CarViewer {
     if (!hit) hit = this.#hits()[0];
     let id = hit?.object.userData.partId || null;
     // the engine bay is only shown once the hood has been opened (double tap); a single tap on the closed hood is the body
+    // seats and the rest of the cabin have no record panel (their records are under 点検整備): a tap there closes it
+    if (id === 'interior' && !hit?.object.isSprite) id = null;
     if (id === 'engine' && this.panels?.has('hood') && this.panels.get('hood').target < 0.5 && !hit?.object.isSprite) id = 'body';
     this.select(id);
     this.onSelect(id);
@@ -392,13 +445,17 @@ export class CarViewer {
     this.onControl?.(what, value, pw.on);
   }
 
-  // ---------- driver mode ----------
-  /** Gets in: the camera glides through the driver's door to the driver's eye point. */
-  enterDriver() {
-    const d = this.driver;
-    if (d.active) return;
+  // ---------- seated mode ----------
+  /**
+   * Gets in: the camera glides through the seat's door to its eye point. `seat` is one of
+   * 'driver' | 'passenger' | 'rear_right' | 'rear_left'.
+   */
+  enterDriver(seat = 'driver') {
+    const d = this.driver, st = SEATS[seat];
+    if (d.active || !st) return;
     d.active = true;
-    d.yaw = 0.12; d.pitch = -0.36; // wheel and meter ahead, navigation and POWER switch either side
+    d.seat = seat;
+    d.yaw = st.yaw; d.pitch = st.pitch; // driver: wheel and meter ahead, navigation and POWER switch either side
     d.saved = {
       pos: this.camera.position.clone(), target: this.controls.target.clone(),
       autoRotate: this.controls.autoRotate,
@@ -409,7 +466,7 @@ export class CarViewer {
     this.select(null);
     this.onSelect(null);
     d.anim = { t: 0, dir: 1, from: d.saved.pos.clone(), fromTarget: d.saved.target.clone(), fromFov: this.camera.fov };
-    this.onDriver?.(true);
+    this.onDriver?.(true, seat, st.label);
   }
 
   /** Gets out: back along the same path to where the camera was, the orbit controls take over again. */
@@ -419,7 +476,7 @@ export class CarViewer {
     d.anim = {
       t: 0, dir: -1, from: this.camera.position.clone(), fromTarget: this.#lookPoint(), fromFov: this.camera.fov,
     };
-    this.onDriver?.(false);
+    this.onDriver?.(false, d.seat, SEATS[d.seat].label);
   }
 
   #driverFov() {
@@ -430,9 +487,9 @@ export class CarViewer {
 
   // point the seated driver looks at (car space == world space; the car group is not moved)
   #lookPoint() {
-    const { yaw, pitch } = this.driver;
+    const { yaw, pitch, seat } = this.driver;
     const dir = new THREE.Vector3(Math.cos(pitch) * Math.cos(yaw), Math.sin(pitch), -Math.cos(pitch) * Math.sin(yaw));
-    return DRIVER_EYE.clone().add(dir);
+    return SEATS[seat].eye.clone().add(dir);
   }
 
   #tickDriver(dt) {
@@ -444,8 +501,9 @@ export class CarViewer {
       const a = d.anim;
       a.t = Math.min(1, a.t + dt / 1.1);
       const e = a.t * a.t * (3 - 2 * a.t);
-      // quadratic path through the point outside the driver's door
-      const P0 = a.from, P1 = EXIT_POINT, P2 = a.dir > 0 ? DRIVER_EYE : d.saved.pos;
+      // quadratic path through the point outside the seat's door
+      const st = SEATS[d.seat];
+      const P0 = a.from, P1 = st.exit, P2 = a.dir > 0 ? st.eye : d.saved.pos;
       const u = 1 - e;
       cam.position.set(0, 0, 0).addScaledVector(P0, u * u).addScaledVector(P1, 2 * u * e).addScaledVector(P2, e * e);
       const look = a.fromTarget.clone().lerp(a.dir > 0 ? this.#lookPoint() : d.saved.target, e);
@@ -459,6 +517,7 @@ export class CarViewer {
         if (a.dir < 0) {
           // back outside: hand the camera to the orbit controls again
           d.active = false;
+          d.seat = null;
           cam.position.copy(d.saved.pos);
           this.controls.target.copy(d.saved.target);
           this.controls.enabled = true;
@@ -470,7 +529,7 @@ export class CarViewer {
       }
       return true;
     }
-    cam.position.copy(DRIVER_EYE);
+    cam.position.copy(SEATS[d.seat].eye);
     cam.lookAt(this.#lookPoint());
     return true;
   }

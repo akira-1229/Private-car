@@ -133,20 +133,6 @@ button { font: inherit; color: inherit; }
 }
 .hint.hide { opacity: 0; }
 
-/* driver mode (seated in the driver's seat): small "get out" button over the 3D view */
-.driver-exit {
-  position: absolute; z-index: 6; left: 16px;
-  bottom: calc(var(--safe-b) + var(--tabbar-h) + 16px);
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 9px 16px 9px 13px; border-radius: 999px; cursor: pointer;
-  font-family: inherit; font-size: 14px; font-weight: 700; line-height: 1; color: #fff;
-  background: rgba(12, 18, 30, 0.78); border: 1px solid rgba(255, 255, 255, 0.22);
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-}
-.driver-exit[hidden] { display: none; }
-.driver-exit:active { transform: scale(0.96); }
-
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: var(--none); flex: 0 0 auto; }
 .dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }
