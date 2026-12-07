@@ -8,6 +8,11 @@ import { buildModel } from './model.js';
 import { cloneMaterial, isClipped } from './detail.js';
 
 const GLASS_PARTS = new Set(['side_window', 'windshield', 'rear_window']);
+// tap targets that are pushed / touched instead of opening the record panel (driver mode only)
+const isControl = (id) => id === 'power-switch' || (typeof id === 'string' && id.startsWith('ctl-'));
+// driver's seat (right-hand drive) and the driver's eye point, car space (metres)
+const DRIVER_EYE = new THREE.Vector3(-0.27, 1.13, 0.37);
+const EXIT_POINT = new THREE.Vector3(-0.2, 1.2, 1.95); // just outside the driver's door (the camera path goes through it)
 const LEVEL_COLORS = { bad: '#ff5a5f', warn: '#f5b83d', ok: '#34c77b' };
 
 export class CarViewer {
@@ -125,6 +130,11 @@ export class CarViewer {
     this.wheels = wheels;
     // POWER switch: press animation + screens that light up (see pressPower)
     this.power = power ? { ...power, on: false, level: 0, pressT: 1, rest: power.cap.position.clone() } : null;
+    // cockpit state (driver mode controls): climate on / off, selected gear, CarPlay on the navigation
+    this.cockpit = { ac: true, gear: 'P', carplay: false };
+    this.presses = []; // running press animations of the cockpit keys
+    this.driver = { active: false, anim: null, yaw: 0.12, pitch: -0.36 };
+    this.#collectLamps();
     this.setBodyColor(bodyColor);
 
     // ---- markers (status dots shown over parts) ----
@@ -163,6 +173,33 @@ export class CarViewer {
     m.rotation.x = -Math.PI / 2;
     m.position.y = 0.002;
     this.scene.add(m);
+    // light thrown on the floor by the headlights / tail lamps (power ON); cheap additive decals
+    // instead of real spot lights, so the materials need no extra light in their shaders
+    const pool = (w, h, x, rgb, stretch) => {
+      const c2 = document.createElement('canvas');
+      c2.width = c2.height = 256;
+      const g2 = c2.getContext('2d');
+      const rg = g2.createRadialGradient(stretch ? 40 : 128, 128, 4, stretch ? 80 : 128, 128, stretch ? 200 : 128);
+      rg.addColorStop(0, `rgba(${rgb},1)`);
+      rg.addColorStop(0.35, `rgba(${rgb},0.55)`);
+      rg.addColorStop(1, `rgba(${rgb},0)`);
+      g2.fillStyle = rg;
+      g2.fillRect(0, 0, 256, 256);
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({
+        map: new THREE.CanvasTexture(c2), transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+      }));
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(x, 0.004, 0);
+      mesh.renderOrder = 1;
+      mesh.visible = false;
+      this.scene.add(mesh);
+      return mesh;
+    };
+    this.lightPools = [
+      { mesh: pool(4.2, 2.8, 4.35, '235,242,255', true), max: 0.55 },
+      { mesh: pool(1.6, 2.2, -2.95, '255,20,30', false), max: 0.35 },
+    ];
+    this.lightPools[1].mesh.rotation.z = Math.PI;
 
   }
 
@@ -171,7 +208,17 @@ export class CarViewer {
     const el = this.renderer.domElement;
     let down = null;
     el.addEventListener('pointerdown', (e) => {
-      if (e.isPrimary) down = { x: e.clientX, y: e.clientY, t: performance.now() };
+      if (e.isPrimary) down = { x: e.clientX, y: e.clientY, t: performance.now(), lx: e.clientX, ly: e.clientY };
+    });
+    // driver mode: dragging turns the head (the orbit controls are off while seated)
+    el.addEventListener('pointermove', (e) => {
+      if (!down || !e.isPrimary || !this.driver.active || this.driver.anim) return;
+      const dx = e.clientX - down.lx, dy = e.clientY - down.ly;
+      down.lx = e.clientX; down.ly = e.clientY;
+      const k = 0.0045;
+      this.driver.yaw = THREE.MathUtils.clamp(this.driver.yaw + dx * k, -1.2, 1.45);
+      this.driver.pitch = THREE.MathUtils.clamp(this.driver.pitch + dy * k, -1.05, 0.45);
+      this.onInteract?.();
     });
     el.addEventListener('pointerup', (e) => {
       if (!down || !e.isPrimary) return;
@@ -180,10 +227,26 @@ export class CarViewer {
       down = null;
       if (moved >= 10 || dt >= 500) return;
       const now = performance.now(), x = e.clientX, y = e.clientY;
+      if (this.driver.active) {
+        if (this.driver.anim) return;
+        // seated: a tap on a control works at once (no wait for a double tap)
+        const ctl = this.#controlAt(x, y);
+        if (ctl) { last = null; clearTimeout(pending); this.pressControl(ctl); return; }
+        // a double tap on the driver's seat gets out; on a door it opens / closes it as usual
+        if (last && now - last.t < 320 && Math.hypot(x - last.x, y - last.y) < 40) {
+          last = null;
+          if (this.#seatAt(x, y)) this.exitDriver();
+          else this.#toggleAt(x, y);
+          return;
+        }
+        last = { t: now, x, y };
+        return; // no record panel while seated
+      }
       // double tap opens/closes a door, the hood or the trunk; a single tap shows the part's records
       if (this.panels && last && now - last.t < 320 && Math.hypot(x - last.x, y - last.y) < 40) {
         clearTimeout(pending);
         last = null;
+        if (this.#seatAt(x, y)) { this.enterDriver(); return; }
         if (!this.#toggleAt(x, y)) this.#pick(x, y);
         return;
       }
@@ -193,6 +256,32 @@ export class CarViewer {
       else this.#pick(x, y);
     });
     let last = null, pending = 0;
+  }
+
+  // first thing the ray really hits (sprites and the clipped-away paint skipped); glass counts
+  #firstHit(cx, cy, { throughGlass = false } = {}) {
+    this.#rayFrom(cx, cy);
+    return this.#hits().find((h) => !h.object.isSprite && !(throughGlass && GLASS_PARTS.has(h.object.userData.partId))) || null;
+  }
+
+  // id of the cockpit control under the finger (POWER, climate ON/OFF, gear keys, navigation screen)
+  #controlAt(cx, cy) {
+    const h = this.#firstHit(cx, cy, { throughGlass: true });
+    const id = h?.object.userData.partId;
+    return isControl(id) ? id : null;
+  }
+
+  /** true when a point (car space) lies on the driver's seat: cushion, backrest or headrest */
+  static onDriverSeat(p) {
+    return p.x > -0.5 && p.x < 0.13 && p.z > 0.14 && p.z < 0.62 && p.y > 0.4 && p.y < 1.32;
+  }
+
+  // the driver's seat seen directly (an open door, or from inside) — not through a window
+  #seatAt(cx, cy) {
+    const h = this.#firstHit(cx, cy);
+    if (!h || h.object.userData.partId !== 'interior') return false;
+    const p = this.car.worldToLocal(h.point.clone());
+    return CarViewer.onDriverSeat(p);
   }
 
   #rayFrom(cx, cy) {
@@ -216,7 +305,8 @@ export class CarViewer {
 
   #toggleAt(cx, cy) {
     this.#rayFrom(cx, cy);
-    if (this.#powerHit()) return false; // a double tap on the POWER switch is a press (#pick), not the door
+    if (this.#controlAt(cx, cy)) return false; // a double tap on a cockpit control is not the door (#pick shows the hint)
+    this.#rayFrom(cx, cy);
     const hit = this.#hits().find((h) => !h.object.isSprite);
     let id = null;
     for (let o = hit?.object; o && !id; o = o.parent) id = o.userData.panelId || null;
@@ -241,21 +331,19 @@ export class CarViewer {
     // markers first (they are drawn on top)
     const markers = [...this.parts.values()].map((p) => p.marker).filter((m) => m && m.visible);
     let hit = this.raycaster.intersectObjects(markers, false)[0];
-    // the POWER switch is a push button, not a record part: press it and keep the panel closed
-    if (!hit && this.#powerHit()) { this.pressPower(); return; }
+    // cockpit controls (POWER, climate, gears, navigation) only work from the driver's seat:
+    // from outside a tap on them only shows how to get in, and the record panel stays closed
+    if (!hit) {
+      const ctl = this.#controlAt(cx, cy);
+      if (ctl) { this.onHint?.('運転席に座ると操作できます（運転席をダブルタップ）'); return; }
+      this.#rayFrom(cx, cy);
+    }
     if (!hit) hit = this.#hits()[0];
     let id = hit?.object.userData.partId || null;
     // the engine bay is only shown once the hood has been opened (double tap); a single tap on the closed hood is the body
     if (id === 'engine' && this.panels?.has('hood') && this.panels.get('hood').target < 0.5 && !hit?.object.isSprite) id = 'body';
     this.select(id);
     this.onSelect(id);
-  }
-
-  // true when the current ray reaches the POWER switch first (looking through the window glass is fine)
-  #powerHit() {
-    if (!this.power) return false;
-    const solid = this.#hits().find((h) => !GLASS_PARTS.has(h.object.userData.partId));
-    return solid?.object.userData.partId === 'power-switch';
   }
 
   /** Presses the POWER switch: the button dips in and springs back, and the power toggles ON / OFF. */
@@ -265,8 +353,132 @@ export class CarViewer {
     pw.pressT = 0;
     pw.on = !pw.on;
     if (pw.on) pw.refresh?.(); // navigation clock shows the current time
+    else if (this.cockpit.gear !== 'P') { this.cockpit.gear = 'P'; pw.redraw?.gear('P'); } // parks when switched off
     this.controls.autoRotate = false;
+    this._cockpitDirty = true;
     this.onPower?.(pw.on);
+  }
+
+  /**
+   * Operates a cockpit control (driver mode): 'power-switch', 'ctl-ac' (climate ON/OFF),
+   * 'ctl-gear-P|R|N|D' and 'ctl-nav' (CarPlay <-> map). Keys dip in even with the power off,
+   * but only switch something while the power is on (as in the real car).
+   */
+  pressControl(id) {
+    const pw = this.power;
+    if (!pw || !isControl(id)) return;
+    if (id === 'power-switch') { this.pressPower(); return; }
+    const cp = this.cockpit, ctl = pw.controls;
+    const dip = (k) => {
+      if (!k.rest) k.rest = k.cap.position.clone();
+      this.presses = this.presses.filter((q) => q.k !== k);
+      this.presses.push({ k, t: 0 });
+    };
+    let what = null, value = null;
+    if (id === 'ctl-ac') {
+      dip(ctl.ac);
+      what = 'ac';
+      if (pw.on) { cp.ac = !cp.ac; pw.redraw.climate(cp.ac); value = cp.ac; }
+    } else if (id.startsWith('ctl-gear-')) {
+      const g = id.slice(-1);
+      dip(ctl.gears[g]);
+      what = 'gear';
+      if (pw.on) { cp.gear = g; pw.redraw.gear(g); value = g; }
+    } else if (id === 'ctl-nav') {
+      what = 'nav';
+      if (pw.on) { cp.carplay = !cp.carplay; pw.redraw.nav(cp.carplay ? 'carplay' : 'map'); value = cp.carplay; }
+    }
+    this._cockpitDirty = true;
+    this.onControl?.(what, value, pw.on);
+  }
+
+  // ---------- driver mode ----------
+  /** Gets in: the camera glides through the driver's door to the driver's eye point. */
+  enterDriver() {
+    const d = this.driver;
+    if (d.active) return;
+    d.active = true;
+    d.yaw = 0.12; d.pitch = -0.36; // wheel and meter ahead, navigation and POWER switch either side
+    d.saved = {
+      pos: this.camera.position.clone(), target: this.controls.target.clone(),
+      autoRotate: this.controls.autoRotate,
+    };
+    this.controls.autoRotate = false;
+    this.controls.enabled = false;
+    this._camGoal = null;
+    this.select(null);
+    this.onSelect(null);
+    d.anim = { t: 0, dir: 1, from: d.saved.pos.clone(), fromTarget: d.saved.target.clone(), fromFov: this.camera.fov };
+    this.onDriver?.(true);
+  }
+
+  /** Gets out: back along the same path to where the camera was, the orbit controls take over again. */
+  exitDriver() {
+    const d = this.driver;
+    if (!d.active || (d.anim && d.anim.dir < 0)) return;
+    d.anim = {
+      t: 0, dir: -1, from: this.camera.position.clone(), fromTarget: this.#lookPoint(), fromFov: this.camera.fov,
+    };
+    this.onDriver?.(false);
+  }
+
+  #driverFov() {
+    // about 75 degrees across, but no more than 95 degrees up-down on a tall phone screen
+    const v = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(37.5)) / this.camera.aspect);
+    return THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(v), 45, 95);
+  }
+
+  // point the seated driver looks at (car space == world space; the car group is not moved)
+  #lookPoint() {
+    const { yaw, pitch } = this.driver;
+    const dir = new THREE.Vector3(Math.cos(pitch) * Math.cos(yaw), Math.sin(pitch), -Math.cos(pitch) * Math.sin(yaw));
+    return DRIVER_EYE.clone().add(dir);
+  }
+
+  #tickDriver(dt) {
+    const d = this.driver;
+    if (!d.active) return false;
+    this.controls.enabled = false; // seated: the orbit controls must not collect drags meanwhile
+    const cam = this.camera;
+    if (d.anim) {
+      const a = d.anim;
+      a.t = Math.min(1, a.t + dt / 1.1);
+      const e = a.t * a.t * (3 - 2 * a.t);
+      // quadratic path through the point outside the driver's door
+      const P0 = a.from, P1 = EXIT_POINT, P2 = a.dir > 0 ? DRIVER_EYE : d.saved.pos;
+      const u = 1 - e;
+      cam.position.set(0, 0, 0).addScaledVector(P0, u * u).addScaledVector(P1, 2 * u * e).addScaledVector(P2, e * e);
+      const look = a.fromTarget.clone().lerp(a.dir > 0 ? this.#lookPoint() : d.saved.target, e);
+      cam.near = a.dir > 0 ? THREE.MathUtils.lerp(0.1, 0.02, e) : THREE.MathUtils.lerp(0.02, 0.1, e);
+      const fovGoal = a.dir > 0 ? this.#driverFov() : this.#orbitFov();
+      cam.fov = THREE.MathUtils.lerp(a.fromFov, fovGoal, e);
+      cam.updateProjectionMatrix();
+      cam.lookAt(look);
+      if (a.t >= 1) {
+        d.anim = null;
+        if (a.dir < 0) {
+          // back outside: hand the camera to the orbit controls again
+          d.active = false;
+          cam.position.copy(d.saved.pos);
+          this.controls.target.copy(d.saved.target);
+          this.controls.enabled = true;
+          cam.near = 0.1;
+          cam.updateProjectionMatrix();
+          this.controls.update();
+          return false;
+        }
+      }
+      return true;
+    }
+    cam.position.copy(DRIVER_EYE);
+    cam.lookAt(this.#lookPoint());
+    return true;
+  }
+
+  #orbitFov() {
+    const hfov = THREE.MathUtils.degToRad(38);
+    const vfov = 2 * Math.atan(Math.tan(hfov / 2) / this.camera.aspect);
+    return THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(vfov), 40, 72);
   }
 
   // ray hits on the car, skipping the openings cut into the paint by the shader (grille, lamps,
@@ -429,9 +641,8 @@ export class CarViewer {
     this.camera.aspect = w / h;
     // the camera has to stay inside the garage, so widen the lens on narrow (portrait) screens
     // until about 38 degrees of horizontal view fit the car at the start distance
-    const hfov = THREE.MathUtils.degToRad(38);
-    const vfov = 2 * Math.atan(Math.tan(hfov / 2) / this.camera.aspect);
-    this.camera.fov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(vfov), 40, 72);
+    if (!this.driver?.active) this.camera.fov = this.#orbitFov();
+    else if (!this.driver.anim) this.camera.fov = this.#driverFov();
     this.camera.updateProjectionMatrix();
     const dist = 6.6;
     if (!this._placed) {
@@ -446,7 +657,9 @@ export class CarViewer {
     const dt = Math.min(0.1, t - (this._lastT ?? t));
     this._lastT = t;
     this.#tickPower(dt);
-    this.#tickPeek();
+    this.#tickPresses(dt);
+    const seated = this.#tickDriver(dt);
+    if (!seated) this.#tickPeek();
     for (const p of this.parts.values()) {
       if (p.marker?.visible) {
         const k = p.marker.userData.level === 'bad' ? 3.2 : 2;
@@ -474,13 +687,13 @@ export class CarViewer {
       const pr = this.renderer.getPixelRatio();
       this.camera.setViewOffset(w / pr, h / pr, 0, this._inset * 0.45, w / pr, h / pr);
     } else if (this.camera.view) this.camera.clearViewOffset();
-    if (this._camGoal) {
+    if (this._camGoal && !seated) {
       const g = this._camGoal;
       this.controls.target.lerp(g.target, 0.07);
       this.camera.position.lerp(g.pos, 0.07);
       if (this.camera.position.distanceTo(g.pos) < 0.01 && this.controls.target.distanceTo(g.target) < 0.01) this._camGoal = null;
     }
-    this.controls.update();
+    if (!seated) this.controls.update();
     this.garage?.userData.update(this.camera);
     this.renderer.render(this.scene, this.camera);
   }
@@ -496,7 +709,8 @@ export class CarViewer {
       pw.cap.position.copy(pw.rest).addScaledVector(pw.axis, -pw.depth * Math.max(0, k));
     }
     const goal = pw.on ? 1 : 0;
-    if (pw.level === goal && pw.applied === goal) return;
+    if (pw.level === goal && pw.applied === goal && !this._cockpitDirty) return;
+    this._cockpitDirty = false;
     // switching on waits until the button has bottomed out; the screens come up over ~0.5 s
     if (!pw.on || pw.pressT > 0.3) pw.level += (goal - pw.level) * Math.min(1, dt * (pw.on ? 6 : 9));
     if (Math.abs(goal - pw.level) < 0.003) pw.level = goal;
@@ -506,7 +720,49 @@ export class CarViewer {
     };
     for (const sc of pw.screens) set(sc.mesh, sc.max * pw.level);
     set(pw.face, 2.2 * pw.level); // blue light in the POWER lettering and round the face
+    // head lamps (DRL + low beam), tail lamps and plate lights follow the power
+    for (const m of this.lamps) {
+      const L = m.material.userData.lamp;
+      set(m, L.off + (L.on - L.off) * pw.level);
+      if (L.onColor !== L.offColor) {
+        m.material.emissive.setHex(L.offColor).lerp(new THREE.Color(L.onColor), pw.level);
+        m.userData.baseEmissive?.copy(m.material.emissive);
+      }
+      if (L.onBase !== L.offBase) m.material.color.setHex(L.offBase).lerp(new THREE.Color(L.onBase), pw.level);
+    }
+    for (const p of this.lightPools) {
+      p.mesh.material.opacity = p.max * pw.level;
+      p.mesh.visible = pw.level > 0.002;
+    }
+    // cockpit keys: the selected gear key and its lamps, the climate ON/OFF key and the A/C LED
+    const cp = this.cockpit, ctl = pw.controls;
+    if (ctl) {
+      for (const [g, k] of Object.entries(ctl.gears)) {
+        const sel = g === cp.gear;
+        set(k.label, pw.level * (sel ? 2.2 : 0));
+        for (const l of k.lamps) set(l, pw.level * (sel ? 3 : 0));
+      }
+      set(ctl.ac.label, pw.level * (cp.ac ? 0.55 : 0.08));
+      set(ctl.ac.led, pw.level * (cp.ac ? 2.4 : 0));
+    }
     pw.applied = pw.level;
+  }
+
+  // dip of the cockpit keys (climate ON/OFF, gear keys): in, hold, spring back in ~0.3 s
+  #tickPresses(dt) {
+    if (!this.presses.length) return;
+    for (const q of this.presses) {
+      q.t = Math.min(1, q.t + dt / 0.3);
+      const k = q.t < 0.3 ? q.t / 0.3 : q.t < 0.55 ? 1 : 1 - (q.t - 0.55) / 0.45;
+      q.k.cap.position.copy(q.k.rest).addScaledVector(q.k.axis, -q.k.depth * Math.max(0, k));
+    }
+    this.presses = this.presses.filter((q) => q.t < 1);
+  }
+
+  // meshes whose material is a lamp tagged in model.js (userData.lamp = { off, on, ... })
+  #collectLamps() {
+    this.lamps = [];
+    this.car.traverse((o) => { if (o.isMesh && o.material?.userData?.lamp && o.material.emissive) this.lamps.push(o); });
   }
 
   // With a door open the camera may come closer (down to ~1.7 m from the centre) to look into the

@@ -38,8 +38,12 @@
     <button id="updateBanner" class="update-banner" hidden>✨ 新しいバージョンがあります　<b>タップで更新</b></button>
 
     <div id="viewer" aria-label="車の3Dモデル（ドラッグで回転・タップで詳細）"></div>
-    <p class="hint" id="hint">ドラッグで回転 ・ タップで記録 ・ ダブルタップでドア開閉</p>
+    <p class="hint" id="hint">ドラッグで回転 ・ タップで記録 ・ ダブルタップでドア開閉／運転席に乗車</p>
     <div id="toast" class="toast" role="status"></div>
+    <button id="btnExitDriver" class="driver-exit" hidden aria-label="運転席から降りる">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M10.09 15.59 11.5 17l5-5-5-5-1.41 1.41L12.67 11H3v2h9.67l-2.58 2.59zM19 3H5a2 2 0 0 0-2 2v4h2V5h14v14H5v-4H3v4a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V5a2 2 0 0 0-2-2z"/></svg>
+      <span>降りる</span>
+    </button>
 
 
     <section id="panel" class="panel" aria-hidden="true">

@@ -118,6 +118,21 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
   const plateFace = new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.5 });
   const plateLight = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e0, emissiveIntensity: 1.2 });
   const mirrorGlass = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, metalness: 1, roughness: 0.04 });
+  // lamps that follow the POWER switch: userData.lamp = { off, on } emissive intensities (and an
+  // optional on-colour); CarViewer collects them after the build and fades them with the power
+  // `offBase` = base colour of the unlit lens (a white light guide would still read as lit)
+  const lamp = (mat, off, on, onColor = null, offBase = null) => {
+    mat.userData.lamp = {
+      off, on, offColor: mat.emissive.getHex(), onColor: onColor ?? mat.emissive.getHex(),
+      onBase: mat.color.getHex(), offBase: offBase ?? mat.color.getHex(),
+    };
+    mat.emissiveIntensity = off;
+    if (offBase !== null) mat.color.setHex(offBase);
+    return mat;
+  };
+  lamp(drl, 0.02, 2.6, null, 0x5a6068); // DRL light guides + projector rings
+  lamp(plateLight, 0, 1.2, null, 0x8a8a86);
+  lamp(projLens, 0.3, 3.2, 0xf2f6ff); // low beam: the projector lenses light up white
   const IM = interiorMaterials(envMap); // cabin materials (js/interior.js)
 
   // ---------------- shell ----------------
@@ -669,6 +684,7 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
   // DOORS (cut from the shell along the shut lines; glass, handles and mirrors ride along)
   // =============================================================================================
   const mirrorGroups = [];
+  const doorInners = {}; // door id -> group that swings with the door (window trims are added in SIDES)
   for (const [id, d] of Object.entries(DOORS)) {
     const { pivot, inner } = pivotAt(d.hinge);
     const door = new THREE.Group();
@@ -711,6 +727,7 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
     panels.set(id, { pivot, label: d.label, t: 0, target: 0, axis: V(0, 1, 0), angle: THREE.MathUtils.degToRad(d.angle) });
     pivot.userData.panelId = id;
     if (d.front) mirrorGroups.push([inner, d.sd]);
+    doorInners[id] = inner;
   }
 
   // =============================================================================================
@@ -838,6 +855,8 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
     };
     const tailBand = new THREE.MeshStandardMaterial({ color: 0x8a0610, emissive: 0xff0010, emissiveIntensity: 0.72, roughness: 0.5, envMapIntensity: 0.3 });
     const tailBand2 = new THREE.MeshStandardMaterial({ color: 0x600409, emissive: 0xd0000c, emissiveIntensity: 0.6, roughness: 0.5, envMapIntensity: 0.3 });
+    lamp(tailBand, 0.12, 1.9);
+    lamp(tailBand2, 0.1, 1.5);
     const smoke = new THREE.MeshStandardMaterial({ color: 0x050102, metalness: 0, roughness: 0.7, side: THREE.DoubleSide });
     const reflector = new THREE.MeshStandardMaterial({ color: 0x3c0509, emissive: 0x3a0008, emissiveIntensity: 0.5, metalness: 0.5, roughness: 0.25 });
     const clearLens = new THREE.MeshPhysicalMaterial({
@@ -980,18 +999,47 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
     const sill = [];
     for (let x = -0.96; x <= 0.97; x += 0.06) { const h = probe.side(x, 0.335, 0); if (h) sill.push(h); }
     sideR.add(new THREE.Mesh(sweep(sill, [[-0.004, -0.045], [0.01, -0.044], [0.016, -0.03], [0.012, 0.0], [-0.004, 0.006]], { axes: [V(0, 0, 1), V(0, 1, 0)] }), piano));
-    // window surround: chrome lower beltline, chrome upper frame, black inner seal
+    // window surround: chrome lower beltline, chrome upper frame, black inner seal, and the
+    // gloss-black B pillar / quarter-glass appliques. The surround is cut at the door shut lines
+    // (x = -0.36 front|rear, x = -1.1 rear|quarter): each door carries its own piece of the frame,
+    // moulding and pillar applique, so they swing open with the door glass; only the part round
+    // the fixed quarter glass stays on the body.
     const dlo = dloOutline(56);
     const fix = (arr, off) => arr.map((p) => V(p.x, p.y, p.z + off));
-    sideR.add(tube(fix(dlo.lower, 0.012), 0.0085, chrome, false, 120));
-    sideR.add(tube(fix(dlo.upper, 0.009), 0.0068, chrome, false, 120));
-    sideR.add(tube(fix(dlo.upper, -0.002).map((p) => V(p.x, p.y - 0.012, p.z)), 0.004, gapMat, false, 120));
-    // B pillar and quarter-glass divider: gloss-black appliques that follow the glass curvature
-    for (const [a, b] of GLASS.pillars) {
+    const GAP = 0.004; // each piece stops 4 mm short of the shut line
+    const SEGS = { door_f: [-0.36 + GAP, 9], door_r: [-1.1 + GAP, -0.36 - GAP], body: [-9, -1.1 - GAP] };
+    // part of a polyline (ordered by x) between x = a and x = b, with exact end points
+    const clipX = (pts, a, b) => {
+      const out = [];
+      const at = (p, q, x) => p.clone().lerp(q, (x - p.x) / (q.x - p.x));
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i], q = pts[i + 1];
+        // drop samples right next to a cut (an uneven spacing would kink the spline)
+        if (p.x >= a + 0.006 && p.x <= b - 0.006) out.push(p.clone());
+        else if (p.x >= a && p.x <= b && (i === 0 || i === pts.length - 1)) out.push(p.clone());
+        if (q) for (const x of [a, b]) if ((p.x - x) * (q.x - x) < 0) out.push(at(p, q, x));
+      }
+      return out.sort((u, v) => u.x - v.x);
+    };
+    // open tube with rounded end caps (the cut ends are visible at the shut gaps)
+    const trimTube = (pts, r, mat) => {
+      const grp = new THREE.Group();
+      if (pts.length < 2) return grp;
+      grp.add(tube(pts, r, mat, false, Math.max(8, pts.length * 3)));
+      for (const p of [pts[0], pts[pts.length - 1]]) {
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 6), mat);
+        cap.position.copy(p);
+        cap.scale.set(0.45, 1, 1);
+        grp.add(cap);
+      }
+      return grp;
+    };
+    // gloss-black applique over the pillar between x = a and x = b, following the glass curvature
+    const applique = (a, b) => {
       const rows = [];
       for (let i = 0; i <= 8; i++) {
         const row = [];
-        for (const x of [a - 0.004, (a + b) / 2, b + 0.004]) {
+        for (const x of [a, (a + b) / 2, b]) {
           const lo = dlo.lower.reduce((p, q) => (Math.abs(q.x - x) < Math.abs(p.x - x) ? q : p));
           const hi = dlo.upper.reduce((p, q) => (Math.abs(q.x - x) < Math.abs(p.x - x) ? q : p));
           const y = lo.y + (hi.y - lo.y) * (i / 8);
@@ -1000,7 +1048,28 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
         }
         rows.push(row);
       }
-      sideR.add(new THREE.Mesh(gridGeo(rows), piano));
+      return new THREE.Mesh(gridGeo(rows), piano);
+    };
+    const surround = {};
+    for (const [k, [a, b]] of Object.entries(SEGS)) {
+      const grp = new THREE.Group();
+      grp.add(trimTube(clipX(fix(dlo.lower, 0.012), a, b), 0.0085, chrome));
+      grp.add(trimTube(clipX(fix(dlo.upper, 0.009), a, b), 0.0068, chrome));
+      const seal = clipX(fix(dlo.upper, -0.002).map((p) => V(p.x, p.y - 0.012, p.z)), a, b);
+      if (seal.length > 1) grp.add(tube(seal, 0.004, gapMat, false, Math.max(8, seal.length * 3)));
+      surround[k] = grp;
+    }
+    // B pillar applique [-0.42, -0.25]: the front door sash carries the part behind the front glass,
+    // the rear door the part in front of the rear glass. The quarter-glass divider stays on the body.
+    const [[bA, bB], [qA, qB]] = GLASS.pillars;
+    surround.door_f.add(applique(-0.36 + GAP, bB + 0.004));
+    surround.door_r.add(applique(bA - 0.004, -0.36 - GAP));
+    surround.body.add(applique(qA - 0.004, qB + 0.004));
+    sideR.add(surround.body);
+    for (const [k, sfx] of [['door_f', 'f'], ['door_r', 'r']]) {
+      const baked = bake(surround[k]);
+      part('body', baked, null, doorInners[`door_${sfx}r`]);
+      part('body', mirrored(baked), null, doorInners[`door_${sfx}l`]);
     }
     // shut lines of the doors (thin dark gaps)
     const vline = (x, y0, y1) => {
@@ -1223,13 +1292,18 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
   // =============================================================================================
   let power = null;
   {
-    const { cabin, screens, power: pw } = buildCabin(IM, { envMap });
+    const { cabin, screens, power: pw, controls, redraw } = buildCabin(IM, { envMap });
     part('interior', bake(cabin));
-    // the screens stay separate meshes: they light up when the POWER switch is pressed
-    for (const s of screens) part('interior', s.mesh);
-    // the POWER switch has its own tap target: tapping it presses it (no record panel)
+    // the screens stay separate meshes: they light up when the POWER switch is pressed.
+    // The navigation screen is also a control (tap: CarPlay <-> map, in driver mode)
+    for (const s of screens) part(s.mesh === controls.nav ? 'ctl-nav' : 'interior', s.mesh);
+    // the POWER switch and the cockpit controls have their own tap targets (no record panel);
+    // they only work from the driver's seat (CarViewer driver mode)
     part('power-switch', pw.switchGroup);
-    power = { ...pw, screens };
+    part('ctl-ac', controls.ac.group);
+    part('interior', controls.ac.led);
+    for (const [g, k] of Object.entries(controls.gears)) part(`ctl-gear-${g}`, k.key);
+    power = { ...pw, screens, controls, redraw };
   }
 
   // =============================================================================================

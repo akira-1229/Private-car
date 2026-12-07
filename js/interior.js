@@ -229,37 +229,95 @@ function powerFaceTexture(glow = false) {
   });
 }
 
-/** shift panel: P / R / N / D buttons on gloss black (u = rear -> front) */
-function shiftTexture() {
-  return canvas(256, 384, (c, W, H) => {
-    c.fillStyle = '#070809';
-    c.fillRect(0, 0, W, H);
-    const btn = (x, y, w, h, label, r = 14) => {
-      c.fillStyle = '#16181b';
-      c.beginPath(); c.roundRect(x, y, w, h, r); c.fill();
-      c.strokeStyle = '#8d9298'; c.lineWidth = 3; c.stroke();
-      c.fillStyle = '#e9ebee';
-      c.font = '700 44px Arial, sans-serif';
-      c.textAlign = 'center'; c.textBaseline = 'middle';
-      c.fillText(label, x + w / 2, y + h / 2 + 2);
+/**
+ * small key-top label (shift buttons, climate keys): light grey lettering on transparent ground.
+ * `glow` = the emissive version (white on black) used when the key is lit.
+ */
+function keyLabel(text, { w = 128, h = 96, size = 46, weight = 700, glow = false, sub = null, color = '#e9ebee', icon = null } = {}) {
+  return canvas(w, h, (c) => {
+    if (glow) { c.fillStyle = '#000'; c.fillRect(0, 0, w, h); }
+    c.fillStyle = c.strokeStyle = glow ? '#ffffff' : color;
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    if (icon) { icon(c, w, h); return; }
+    c.font = `${weight} ${size}px Arial, Helvetica, sans-serif`;
+    if (sub) {
+      c.fillText(text, w / 2, h * 0.38);
+      c.font = `${weight} ${Math.round(size * 0.55)}px Arial, sans-serif`;
+      c.fillText(sub, w / 2, h * 0.74);
+    } else c.fillText(text, w / 2, h / 2 + 2);
+  });
+}
+
+/** climate key tops (A/C, fan, MODE, seat heaters, recirculation, defrosters) on one transparent sheet */
+function climateKeysTexture(keys, Z0, Z1, Y0, Y1) {
+  const W = 1024, H = 160;
+  return canvas(W, H, (c) => {
+    c.clearRect(0, 0, W, H);
+    const px = (z) => ((z - Z0) / (Z1 - Z0)) * W, py = (y) => ((Y1 - y) / (Y1 - Y0)) * H;
+    c.fillStyle = c.strokeStyle = '#e6e8ea';
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.lineCap = 'round'; c.lineJoin = 'round';
+    const fan = (x, y, r) => {
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2 + 0.4;
+        c.beginPath(); c.ellipse(x + Math.cos(a) * r * 0.55, y + Math.sin(a) * r * 0.55, r * 0.55, r * 0.28, a, 0, Math.PI * 2); c.fill();
+      }
     };
-    // front of the car is the top of the texture
-    btn(78, 24, 100, 76, 'P');
-    btn(70, 118, 116, 64, 'R', 30);
-    btn(48, 200, 72, 70, 'N');
-    btn(136, 200, 72, 70, 'D');
-    c.fillStyle = '#9aa0a6';
-    c.font = '600 22px Arial, sans-serif';
-    c.textAlign = 'center';
-    c.fillText('ECON', 70, 320); c.fillText('EV', 186, 320);
-    c.strokeStyle = '#4a4e53'; c.lineWidth = 2;
-    c.beginPath(); c.roundRect(28, 296, 84, 50, 10); c.stroke();
-    c.beginPath(); c.roundRect(144, 296, 84, 50, 10); c.stroke();
+    const seat = (x, y, r) => {
+      c.lineWidth = 3;
+      c.beginPath(); c.moveTo(x - r * 0.6, y - r); c.lineTo(x - r * 0.3, y + r * 0.2); c.lineTo(x + r * 0.7, y + r * 0.2); c.stroke();
+      for (let i = 0; i < 3; i++) { c.beginPath(); c.moveTo(x - r * 0.1 + i * r * 0.3, y - r * 0.1); c.bezierCurveTo(x + i * r * 0.3, y - r * 0.5, x - r * 0.2 + i * r * 0.3, y - r * 0.7, x + i * r * 0.3, y - r * 1.05); c.stroke(); }
+    };
+    const defrost = (x, y, r, rear) => {
+      c.lineWidth = 2.5;
+      if (rear) c.strokeRect(x - r, y - r * 0.6, r * 2, r * 1.2);
+      else { c.beginPath(); c.moveTo(x - r, y + r * 0.6); c.quadraticCurveTo(x, y - r * 1.1, x + r, y + r * 0.6); c.closePath(); c.stroke(); }
+      for (let i = -1; i <= 1; i++) { c.beginPath(); c.moveTo(x + i * r * 0.45, y + r * 0.45); c.bezierCurveTo(x + i * r * 0.45 + 4, y, x + i * r * 0.45 - 4, y - r * 0.2, x + i * r * 0.45, y - r * 0.55); c.stroke(); }
+    };
+    for (const k of keys) {
+      const x = px(k.z), y = py(k.y);
+      if (k.id === 'ac') { c.font = '700 34px Arial, sans-serif'; c.fillText('A/C', x, y + 2); }
+      if (k.id === 'fan') {
+        fan(x, y, 13);
+        c.beginPath(); c.moveTo(x - 62, y - 9); c.lineTo(x - 46, y - 9); c.lineTo(x - 54, y + 8); c.closePath(); c.fill();
+        c.beginPath(); c.moveTo(x + 46, y + 8); c.lineTo(x + 62, y + 8); c.lineTo(x + 54, y - 9); c.closePath(); c.fill();
+      }
+      if (k.id === 'mode') {
+        c.font = '700 20px Arial, sans-serif'; c.fillText('MODE', x, y - 13);
+        c.lineWidth = 3; c.beginPath(); c.moveTo(x - 14, y + 16); c.lineTo(x - 4, y + 4); c.lineTo(x + 6, y + 14); c.lineTo(x + 16, y + 2); c.stroke();
+      }
+      if (k.id === 'seatL' || k.id === 'seatR') seat(x, y + 8, 15);
+      if (k.id === 'recirc') {
+        c.lineWidth = 3;
+        c.beginPath(); c.moveTo(x - 26, y + 8); c.lineTo(x - 20, y - 4); c.lineTo(x - 8, y - 9); c.lineTo(x + 12, y - 9); c.lineTo(x + 24, y + 2); c.lineTo(x + 26, y + 8); c.closePath(); c.stroke();
+        c.beginPath(); c.arc(x + 2, y + 2, 8, Math.PI * 0.2, Math.PI * 1.6); c.stroke();
+      }
+      if (k.id === 'front') { c.font = '700 17px Arial, sans-serif'; c.fillText('FRONT', x, y - 14); defrost(x, y + 10, 13, false); }
+      if (k.id === 'rear') { c.font = '700 17px Arial, sans-serif'; c.fillText('REAR', x - 8, y - 14); defrost(x - 4, y + 9, 13, true); }
+    }
+  });
+}
+
+/** climate dial face: "PUSH SYNC" / "PUSH AUTO" inside a blue -> red arc */
+function dialFaceTexture(word) {
+  return canvas(192, 192, (c, W) => {
+    const g = c.createRadialGradient(W * 0.4, W * 0.35, 4, W / 2, W / 2, W / 2);
+    g.addColorStop(0, '#2a2d31'); g.addColorStop(1, '#0a0b0d');
+    c.fillStyle = g; c.fillRect(0, 0, W, W);
+    c.lineWidth = 6; c.lineCap = 'round';
+    c.strokeStyle = '#e8eaec';
+    c.beginPath(); c.arc(W / 2, W / 2, W * 0.38, Math.PI * 0.8, Math.PI * 2.2); c.stroke();
+    c.strokeStyle = '#2f6dff'; c.beginPath(); c.arc(W / 2, W / 2, W * 0.38, Math.PI * 0.72, Math.PI * 0.8); c.stroke();
+    c.strokeStyle = '#ff2b2b'; c.beginPath(); c.arc(W / 2, W / 2, W * 0.38, Math.PI * 2.2, Math.PI * 2.28); c.stroke();
+    c.fillStyle = '#e8eaec'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.font = '700 22px Arial, sans-serif'; c.fillText('PUSH', W / 2, W * 0.45);
+    c.font = '700 34px Arial, sans-serif'; c.fillText(word, W / 2, W * 0.62);
   });
 }
 
 /** navigation screen (drawn again with the current time when the power comes on) */
-function drawNav(c, W, H, now = new Date()) {
+function drawNav(c, W, H, now = new Date(), mode = 'map') {
+  if (mode === 'carplay') { drawCarPlay(c, W, H, now); return; }
   c.fillStyle = '#0d1a14';
   c.fillRect(0, 0, W, H);
   // map: blocks, a river, roads and the route
@@ -306,8 +364,103 @@ function drawNav(c, W, H, now = new Date()) {
   });
 }
 
+/**
+ * Apple CarPlay (as on the owner's car): dashboard with a route / assistant widget and the music
+ * widget on the left, Google Maps in the middle, the dock with the clock and app icons on the right.
+ */
+function drawCarPlay(c, W, H, now = new Date()) {
+  const rr = (x, y, w, h, r, fill) => { c.fillStyle = fill; c.beginPath(); c.roundRect(x, y, w, h, r); c.fill(); };
+  c.fillStyle = '#05070a'; c.fillRect(0, 0, W, H);
+  // wallpaper behind the widgets
+  const wp = c.createLinearGradient(0, 0, W, H);
+  wp.addColorStop(0, '#1d2733'); wp.addColorStop(1, '#0c1118');
+  c.fillStyle = wp; c.fillRect(0, 0, W, H);
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  // ---- left: route + assistant widget ----
+  rr(22, 22, 372, 150, 26, 'rgba(120,130,145,0.38)');
+  const bubble = (x, y, col, draw, label) => {
+    c.fillStyle = col; c.beginPath(); c.arc(x, y, 34, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#ffffff'; draw(x, y);
+    c.font = '600 26px "Hiragino Sans", "Noto Sans JP", Arial, sans-serif'; c.fillStyle = '#f2f4f7'; c.fillText(label, x, y + 60);
+  };
+  bubble(118, 72, '#1fb4d8', (x, y) => { c.save(); c.translate(x, y); c.rotate(Math.PI / 4); c.fillRect(-14, -14, 28, 28); c.restore(); c.fillStyle = '#1fb4d8'; c.fillRect(x - 3, y - 8, 10, 6); }, '経路');
+  bubble(298, 72, '#1c2b4a', (x, y) => {
+    c.fillStyle = '#5fd0ff';
+    c.beginPath(); c.moveTo(x, y - 20); c.quadraticCurveTo(x + 3, y - 3, x + 20, y); c.quadraticCurveTo(x + 3, y + 3, x, y + 20); c.quadraticCurveTo(x - 3, y + 3, x - 20, y); c.quadraticCurveTo(x - 3, y - 3, x, y - 20); c.fill();
+  }, 'Gemini');
+  // ---- left: music widget ----
+  rr(22, 186, 372, 392, 26, 'rgba(120,130,145,0.38)');
+  const art = c.createLinearGradient(160, 210, 260, 310);
+  art.addColorStop(0, '#2f8fb0'); art.addColorStop(0.5, '#7cc9d6'); art.addColorStop(1, '#3a5d3a');
+  c.fillStyle = art; c.fillRect(158, 208, 100, 100);
+  c.fillStyle = '#18323a'; c.fillRect(175, 240, 14, 50); c.fillRect(196, 226, 12, 64); c.fillRect(214, 250, 12, 40);
+  c.fillStyle = '#ffffff'; c.font = '700 32px "Hiragino Sans", "Noto Sans JP", Arial, sans-serif'; c.fillText('巣立ち', 208, 360);
+  c.fillStyle = '#c3c8cf'; c.font = '500 24px "Hiragino Sans", "Noto Sans JP", Arial, sans-serif'; c.fillText('鴉', 208, 398);
+  rr(52, 432, 312, 8, 4, 'rgba(255,255,255,0.3)'); rr(52, 432, 268, 8, 4, '#f4f6f8');
+  c.fillStyle = '#ffffff';
+  const tri = (x, y, s, dir) => { c.beginPath(); c.moveTo(x - dir * s * 0.5, y - s * 0.6); c.lineTo(x + dir * s * 0.6, y); c.lineTo(x - dir * s * 0.5, y + s * 0.6); c.closePath(); c.fill(); };
+  tri(92, 510, 26, -1); tri(114, 510, 26, -1);
+  tri(212, 510, 34, 1);
+  tri(306, 510, 26, 1); tri(328, 510, 26, 1);
+  // ---- middle: Google Maps (dark, blue streets) ----
+  c.save();
+  c.beginPath(); c.roundRect(408, 22, 410, 556, 26); c.clip();
+  c.fillStyle = '#1b2a6b'; c.fillRect(408, 22, 410, 556);
+  const r = rng(11);
+  c.fillStyle = '#22347f';
+  for (let i = 0; i < 90; i++) c.fillRect(408 + r() * 410, 22 + r() * 556, 18 + r() * 40, 14 + r() * 36);
+  c.fillStyle = '#1f6f78'; c.beginPath(); c.moveTo(408, 400); c.lineTo(470, 360); c.lineTo(520, 420); c.lineTo(480, 578); c.lineTo(408, 578); c.fill();
+  c.strokeStyle = '#d9e1ff'; c.lineWidth = 7;
+  for (const [x0, y0, x1, y1] of [[408, 160, 818, 120], [560, 22, 548, 578], [680, 22, 700, 578], [408, 300, 818, 330], [770, 22, 790, 578], [470, 22, 450, 578]]) {
+    c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+  }
+  c.strokeStyle = 'rgba(217,225,255,0.55)'; c.lineWidth = 3;
+  for (let i = 0; i < 16; i++) { c.beginPath(); const x = 408 + r() * 410, y = 22 + r() * 556; c.moveTo(x, y); c.lineTo(x + (r() - 0.5) * 160, y + (r() - 0.5) * 160); c.stroke(); }
+  c.fillStyle = '#ffffff'; c.font = '600 20px Arial, sans-serif';
+  c.fillText('4丁目', 610, 250); c.fillText('5丁目', 740, 200); c.fillText('6丁目', 520, 70);
+  // own car (red car seen from above)
+  c.fillStyle = '#d3313b'; c.beginPath(); c.roundRect(556, 470, 30, 54, 10); c.fill();
+  c.fillStyle = '#20252c'; c.fillRect(561, 480, 20, 12);
+  c.fillStyle = '#ffffff'; c.font = '600 26px Arial, sans-serif'; c.textAlign = 'left'; c.fillText('Google Maps', 422, 552);
+  // speed bubble
+  c.textAlign = 'center';
+  c.fillStyle = 'rgba(20,24,30,0.92)'; c.beginPath(); c.arc(752, 88, 46, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#ffffff'; c.font = '700 24px Arial, sans-serif'; c.fillText('--', 752, 74); c.font = '600 20px Arial, sans-serif'; c.fillText('km/h', 752, 102);
+  c.restore();
+  // ---- right: dock (clock, signal, apps) ----
+  rr(832, 22, 170, 556, 30, 'rgba(60,66,76,0.75)');
+  rr(852, 40, 130, 50, 25, '#f2c94c');
+  c.fillStyle = '#1a1a1a'; c.font = '700 30px Arial, sans-serif';
+  c.fillText(`${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`, 917, 66);
+  c.fillStyle = '#ffffff';
+  for (let i = 0; i < 4; i++) c.fillRect(876 + i * 12, 128 - i * 7, 8, 10 + i * 7);
+  c.strokeStyle = '#ffffff'; c.lineWidth = 4;
+  for (let i = 1; i <= 3; i++) { c.beginPath(); c.arc(952, 136, i * 9, Math.PI * 1.25, Math.PI * 1.75); c.stroke(); }
+  c.fillStyle = '#3ddc6a'; c.beginPath(); c.arc(917, 160, 5, 0, Math.PI * 2); c.fill();
+  const app = (y, bg, draw) => { rr(882, y - 35, 70, 70, 18, bg); draw(917, y); };
+  app(230, '#ffffff', (x, y) => {
+    c.fillStyle = '#34a853'; c.beginPath(); c.arc(x, y - 6, 18, Math.PI, 0); c.fill();
+    c.fillStyle = '#ea4335'; c.beginPath(); c.moveTo(x - 18, y - 6); c.lineTo(x, y + 24); c.lineTo(x + 18, y - 6); c.fill();
+    c.fillStyle = '#fbbc04'; c.beginPath(); c.arc(x, y - 6, 7, 0, Math.PI * 2); c.fill();
+  });
+  app(318, '#fa2d55', (x, y) => {
+    c.fillStyle = '#ffffff'; c.fillRect(x + 4, y - 22, 5, 34); c.fillRect(x + 4, y - 22, 16, 6);
+    c.beginPath(); c.ellipse(x - 2, y + 12, 10, 8, -0.4, 0, Math.PI * 2); c.fill();
+  });
+  app(406, '#e8743b', (x, y) => {
+    c.strokeStyle = '#ffffff'; c.lineWidth = 5; c.lineCap = 'round';
+    for (let i = 0; i < 8; i++) { const a = (i * Math.PI) / 4; c.beginPath(); c.moveTo(x + Math.cos(a) * 6, y + Math.sin(a) * 6); c.lineTo(x + Math.cos(a) * 22, y + Math.sin(a) * 22); c.stroke(); }
+  });
+  app(494, 'rgba(255,255,255,0.12)', (x, y) => {
+    c.fillStyle = '#ffffff';
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) c.fillRect(x - 20 + i * 15, y - 20 + j * 15, 10, 10);
+  });
+  // brand label in the corner of the screen
+  c.textAlign = 'left'; c.fillStyle = 'rgba(255,255,255,0.55)'; c.font = 'italic 600 18px Arial, sans-serif'; c.fillText('Gathers', 26, 12);
+}
+
 /** TFT meter: power gauge, speed, READY, battery / fuel */
-function drawMeter(c, W, H) {
+function drawMeter(c, W, H, gear = 'P') {
   c.fillStyle = '#05080c';
   c.fillRect(0, 0, W, H);
   const arc = (cx, cy, r, a0, a1, col, w) => { c.strokeStyle = col; c.lineWidth = w; c.beginPath(); c.arc(cx, cy, r, a0, a1); c.stroke(); };
@@ -332,20 +485,34 @@ function drawMeter(c, W, H) {
   }
   c.fillStyle = '#8fa0ae'; c.font = '500 24px Arial, sans-serif';
   c.fillText('ODO 012345 km', 760, 280);
+  // shift position: P R N D, the selected one large and lit (R in amber, as a warning)
   c.textAlign = 'center';
-  c.fillText('P', W / 2, 290);
+  ['P', 'R', 'N', 'D'].forEach((g, i) => {
+    const x = W / 2 - 66 + i * 44, sel = g === gear;
+    c.font = sel ? '800 38px Arial, sans-serif' : '600 24px Arial, sans-serif';
+    c.fillStyle = sel ? (g === 'R' ? '#ffb02e' : '#ffffff') : '#4a5560';
+    c.fillText(g, x, 292);
+  });
 }
 
-function drawClimate(c, W, H) {
+function drawClimate(c, W, H, ac = true) {
   c.fillStyle = '#04070a';
   c.fillRect(0, 0, W, H);
-  c.fillStyle = '#e8f3ff';
-  c.font = '600 54px Arial, sans-serif';
   c.textBaseline = 'middle';
-  c.textAlign = 'left'; c.fillText('22.0', 16, H / 2);
-  c.textAlign = 'right'; c.fillText('22.0', W - 16, H / 2);
-  c.textAlign = 'center'; c.font = '600 34px Arial, sans-serif'; c.fillStyle = '#7fc4ff';
-  c.fillText('AUTO', W / 2, H / 2);
+  if (!ac) {
+    // climate switched off: only a small OFF in the middle of the strip
+    c.textAlign = 'center'; c.font = '600 40px Arial, sans-serif'; c.fillStyle = '#8b97a3';
+    c.fillText('OFF', W / 2, H / 2);
+    return;
+  }
+  c.fillStyle = '#e8f3ff';
+  c.font = '600 60px Arial, sans-serif';
+  c.textAlign = 'left'; c.fillText('22.0', 18, H / 2);
+  c.textAlign = 'right'; c.fillText('22.0', W - 18, H / 2);
+  // fan speed bars and AUTO between the two temperatures
+  for (let i = 0; i < 6; i++) { c.fillStyle = i < 4 ? '#e8f3ff' : '#2a3440'; c.fillRect(W * 0.29 + i * 14, H / 2 + 20 - i * 6, 9, 10 + i * 6); }
+  c.textAlign = 'center'; c.font = '700 36px Arial, sans-serif'; c.fillStyle = '#7fc4ff';
+  c.fillText('AUTO', W * 0.6, H / 2);
 }
 
 function liveTexture(w, h, draw) {
@@ -376,7 +543,7 @@ export function interiorMaterials(envMap = null) {
     carpet: std({ color: 0x161719, roughness: 1 }),
     mat: std({ color: 0x0f1012, roughness: 1 }),
     trim: std({ map: doorTrimTexture(), roughness: 0.8, metalness: 0.02 }),
-    shift: new THREE.MeshPhysicalMaterial({ map: shiftTexture(), roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.08 }),
+    keyGrey: std({ color: 0x2a2c30, roughness: 0.55, metalness: 0.05 }),
   };
 }
 
@@ -649,12 +816,76 @@ export function buildCabin(M, { envMap = null } = {}) {
     cabin.add(v);
   }
   add(roundBox(0.022, 0.15, 0.25, 0.01), M.piano, 0.39, 0.893, 0, 0, 0, -0.18); // screen bezel
-  add(roundBox(0.03, 0.075, 0.27, 0.012), M.piano, 0.4, 0.79, 0, 0, 0, -0.08); // climate panel
-  for (const z of [0.092, -0.092]) {
-    add(new THREE.CylinderGeometry(0.02, 0.021, 0.022, 28), M.silver, 0.383, 0.79, z, 0, 0, Math.PI / 2 - 0.08);
-    add(new THREE.CylinderGeometry(0.016, 0.017, 0.024, 28), M.plastic, 0.381, 0.79, z, 0, 0, Math.PI / 2 - 0.08);
+  // climate panel (from the photo): PUSH SYNC dial | display strip | PUSH AUTO dial over a row of
+  // A/C, ON/OFF, fan down / up and MODE keys, and a lower row with the seat heaters, recirculation
+  // and the front / rear defrosters. Built facing -x in its own frame (+z = right, +y = up).
+  const cp = new THREE.Group();
+  cp.position.set(0.395, 0.778, 0);
+  cp.rotation.z = -0.08;
+  cabin.add(cp);
+  add(roundBox(0.02, 0.09, 0.272, 0.008), M.piano, 0.01, 0.006, 0, 0, 0, 0, cp);
+  add(roundBox(0.004, 0.022, 0.126, 0.003), M.vent, -0.001, 0.026, 0, 0, 0, 0, cp); // display window
+  const KEYS = [
+    { id: 'ac', z: -0.066, y: 0, w: 0.026, h: 0.017 }, { id: 'onoff', z: -0.037, y: 0, w: 0.026, h: 0.017 },
+    { id: 'fan', z: 0.0, y: 0, w: 0.043, h: 0.017 }, { id: 'mode', z: 0.05, y: 0, w: 0.044, h: 0.017 },
+    { id: 'seatL', z: -0.098, y: -0.021, w: 0.05, h: 0.016 }, { id: 'recirc', z: -0.047, y: -0.021, w: 0.044, h: 0.016 },
+    { id: 'front', z: 0.0, y: -0.021, w: 0.044, h: 0.016 }, { id: 'rear', z: 0.047, y: -0.021, w: 0.044, h: 0.016 },
+    { id: 'seatR', z: 0.098, y: -0.021, w: 0.05, h: 0.016 },
+  ];
+  add(roundBox(0.006, 0.02, 0.25, 0.004), M.vent, -0.001, -0.021, 0, 0, 0, 0, cp); // dark strip behind the lower row
+  for (const k of KEYS) if (k.id !== 'onoff') add(roundBox(0.008, k.h, k.w, 0.003), M.keyGrey, -0.004, k.y, k.z, 0, 0, 0, cp);
+  {
+    const Z0 = -0.13, Z1 = 0.13, Y0 = -0.032, Y1 = 0.01;
+    const sheet = new THREE.Mesh(new THREE.PlaneGeometry(Z1 - Z0, Y1 - Y0), new THREE.MeshStandardMaterial({
+      map: climateKeysTexture(KEYS, Z0, Z1, Y0, Y1), transparent: true, alphaTest: 0.3, roughness: 0.6, depthWrite: false,
+    }));
+    sheet.rotation.y = -Math.PI / 2;
+    sheet.position.set(-0.0082, (Y0 + Y1) / 2, 0);
+    cp.add(sheet);
   }
-  for (let i = 0; i < 4; i++) add(roundBox(0.006, 0.012, 0.022, 0.003), M.plastic, 0.386, 0.766, -0.036 + i * 0.024, 0, 0, -0.08);
+  // A/C indicator (small LED bar in the top of the key): lights with the climate
+  const acLed = new THREE.Mesh(new THREE.BoxGeometry(0.001, 0.0018, 0.008), new THREE.MeshStandardMaterial({ color: 0x1a2a1a, emissive: 0x7dff6a, emissiveIntensity: 0 }));
+  acLed.position.set(-0.0085, 0.0058, -0.066);
+  acLed.name = 'acLed';
+  cp.add(acLed);
+  // dials: knurled silver ring and a black face with "PUSH SYNC" / "PUSH AUTO"
+  for (const [z, word] of [[-0.105, 'SYNC'], [0.105, 'AUTO']]) {
+    add(new THREE.CylinderGeometry(0.021, 0.022, 0.016, 36), M.silver, -0.008, 0.014, z, 0, 0, Math.PI / 2, cp);
+    add(new THREE.CylinderGeometry(0.0225, 0.0225, 0.006, 36), M.plastic, -0.002, 0.014, z, 0, 0, Math.PI / 2, cp);
+    const face = new THREE.Mesh(new THREE.CircleGeometry(0.0172, 36), new THREE.MeshPhysicalMaterial({ map: dialFaceTexture(word), roughness: 0.3, clearcoat: 0.6 }));
+    face.rotation.y = -Math.PI / 2;
+    face.position.set(-0.0162, 0.014, z);
+    cp.add(face);
+  }
+  // ON/OFF key: its own moving cap (tap target 'ctl-ac' in driver mode)
+  const acKey = new THREE.Group();
+  acKey.name = 'acKey';
+  acKey.position.set(0, 0, -0.037);
+  cp.add(acKey);
+  const acCap = new THREE.Group();
+  acKey.add(acCap);
+  add(roundBox(0.008, 0.017, 0.026, 0.003), M.keyGrey, -0.004, 0, 0, 0, 0, 0, acCap);
+  const acLabelMat = new THREE.MeshStandardMaterial({
+    map: keyLabel('ON/', { w: 128, h: 80, size: 30, icon: (c, w, h) => {
+      for (let i = 0; i < 4; i++) { const a = (i * Math.PI) / 2 + 0.4; c.beginPath(); c.ellipse(30 + Math.cos(a) * 8, 40 + Math.sin(a) * 8, 8, 4, a, 0, Math.PI * 2); c.fill(); }
+      c.font = '700 26px Arial, sans-serif'; c.fillText('ON/', 82, 27); c.fillText('OFF', 82, 55);
+    } }),
+    transparent: true, alphaTest: 0.3, roughness: 0.6, emissive: 0x9fe0ff, emissiveIntensity: 0,
+    emissiveMap: keyLabel('', { w: 128, h: 80, glow: true, icon: (c) => {
+      c.fillStyle = '#000'; c.fillRect(0, 0, 128, 80); c.fillStyle = '#fff';
+      for (let i = 0; i < 4; i++) { const a = (i * Math.PI) / 2 + 0.4; c.beginPath(); c.ellipse(30 + Math.cos(a) * 8, 40 + Math.sin(a) * 8, 8, 4, a, 0, Math.PI * 2); c.fill(); }
+      c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '700 26px Arial, sans-serif'; c.fillText('ON/', 82, 27); c.fillText('OFF', 82, 55);
+    } }),
+  });
+  const acLabel = new THREE.Mesh(new THREE.PlaneGeometry(0.024, 0.015), acLabelMat);
+  acLabel.rotation.y = -Math.PI / 2;
+  acLabel.position.set(-0.0083, 0, 0);
+  acLabel.name = 'acLabel';
+  acCap.add(acLabel);
+  const acHit = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.02, 0.029), new THREE.MeshBasicMaterial({ visible: false }));
+  acHit.position.set(-0.006, 0, 0);
+  acHit.userData.noGlow = true;
+  acKey.add(acHit);
   // lower stack running into the console
   add(roundBox(0.2, 0.17, 0.26, 0.025), M.plastic, 0.3, 0.66, 0);
   add(roundBox(0.012, 0.03, 0.06, 0.006), M.piano, 0.398, 0.725, 0.06); // USB / 12V lid
@@ -693,16 +924,66 @@ export function buildCabin(M, { envMap = null } = {}) {
   // ---------------- centre console (floating bridge, shift buttons, armrest, rear vents) ----------------
   // bridge with the push-button shift on its sloping top
   add(roundBox(0.18, 0.04, 0.24, 0.016), M.plastic, 0.17, 0.64, 0, 0, 0, 0.12);
+  // push-button shift (from the photo): a gloss-black column with P / R / N / D one behind the
+  // other (P at the front, the large D with a chrome ring), the electric parking brake key behind
+  // them; ECON / SPORT / EV keys beside the column. The gear keys are tap targets in driver mode.
+  const gearKeys = {};
+  const sh = new THREE.Group();
+  sh.position.set(0.17, 0.64, 0);
+  sh.rotation.z = 0.12;
+  cabin.add(sh);
   {
-    // P / R / N / D plate on the bridge top, tilted with it (texture top = front of the car)
-    const pivot = new THREE.Group();
-    pivot.position.set(0.17, 0.64, 0);
-    pivot.rotation.z = 0.12;
-    const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.15, 0.1), M.shift);
-    plate.rotation.set(-Math.PI / 2, 0, -Math.PI / 2);
-    plate.position.set(0, 0.021, 0);
-    pivot.add(plate);
-    cabin.add(pivot);
+    const add2 = (geo, mat, x, y, z, parent = sh) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); parent.add(m); return m; };
+    // (the lower stack starts at x = 0.2, so the column runs back from there over the cup holders)
+    add2(roundBox(0.138, 0.012, 0.074, 0.006), M.piano, -0.041, 0.024, 0); // column
+    add2(roundBox(0.14, 0.004, 0.076, 0.002), M.satinSilver, -0.041, 0.0195, 0); // thin bright edge round its foot
+    const label = (text, opts) => new THREE.MeshStandardMaterial({ map: keyLabel(text, opts), transparent: true, alphaTest: 0.3, roughness: 0.5, depthWrite: false });
+    const top = (mat, w, d, x, z, y, parent = sh) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
+      m.rotation.set(-Math.PI / 2, 0, -Math.PI / 2); // texture up = front of the car
+      m.position.set(x, y, z);
+      parent.add(m);
+      return m;
+    };
+    // gear keys: [gear, x, length (x), width (z), indicator colour]
+    for (const [gear, x, len, wid, col] of [['P', 0.016, 0.017, 0.042, 0xff2020], ['R', -0.008, 0.022, 0.042, 0xffffff], ['N', -0.032, 0.017, 0.042, 0xffffff], ['D', -0.062, 0.026, 0.046, 0xffffff]]) {
+      const key = new THREE.Group();
+      key.name = `gear${gear}`;
+      key.position.set(x, 0.03, 0);
+      sh.add(key);
+      if (gear === 'D') add2(roundBox(len + 0.008, 0.004, wid + 0.008, 0.004), M.chrome, 0, 0.0, 0, key); // chrome ring round D
+      const cap = new THREE.Group();
+      key.add(cap);
+      add2(roundBox(len, 0.008, wid, 0.003), M.keyGrey, 0, 0.002, 0, cap);
+      // letter: grey when idle, glowing (red for P, blue-white for R / N / D) when selected
+      const lab = top(new THREE.MeshStandardMaterial({
+        map: keyLabel(gear, { size: 54, color: '#aeb3b9' }), transparent: true, alphaTest: 0.3, roughness: 0.5, depthWrite: false,
+        emissive: gear === 'P' ? 0xff4a3a : 0x9fd8ff, emissiveMap: keyLabel(gear, { size: 54, glow: true }), emissiveIntensity: 0,
+      }), len * 0.9, wid * 0.7, 0, 0, 0.0063, cap);
+      lab.name = 'gearLabel';
+      // indicator lamps either side of the key (lit for the selected gear; red for P)
+      const lampMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: col, emissiveIntensity: 0 });
+      const lamps = [];
+      for (const s of [1, -1]) {
+        const l = add2(new THREE.BoxGeometry(len * 0.6, 0.003, 0.0035), lampMat, 0, 0.001, s * (wid / 2 + (gear === 'D' ? 0.008 : 0.0055)), key);
+        l.name = 'gearLamp';
+        lamps.push(l);
+      }
+      const hit = add2(new THREE.BoxGeometry(len + 0.004, 0.016, wid + 0.006), new THREE.MeshBasicMaterial({ visible: false }), 0, 0.004, 0, key);
+      hit.userData.noGlow = true;
+      gearKeys[gear] = { key, cap, label: lab, lamps, axis: V(0, 1, 0), depth: 0.003 };
+    }
+    // R pull tab arrow and the parking brake key behind the gears (looks only)
+    add2(roundBox(0.02, 0.008, 0.038, 0.003), M.keyGrey, -0.095, 0.032, 0);
+    top(label('', { icon: (c, w, h) => {
+      c.lineWidth = 6; c.beginPath(); c.arc(w / 2, h / 2, 30, 0, Math.PI * 2); c.stroke();
+      c.font = '700 34px Arial, sans-serif'; c.fillText('P', w / 2, h / 2 + 2);
+    } }), 0.016, 0.022, -0.095, 0, 0.0362);
+    // ECON / SPORT / EV on the bridge beside the column (left of it)
+    for (const [txt, x, col] of [['ECON', 0.012, '#39d96a'], ['SPORT', -0.02, '#e9ebee'], ['EV', -0.052, '#e9ebee']]) {
+      add2(roundBox(0.026, 0.007, 0.03, 0.003), M.keyGrey, x, 0.022, -0.075);
+      top(label(txt, { size: txt.length > 3 ? 26 : 34, color: col }), 0.022, 0.026, x, -0.075, 0.0262);
+    }
   }
   // open tray under the bridge and the console walls
   add(roundBox(0.3, 0.02, 0.22, 0.01), M.plastic, 0.12, 0.43, 0);
@@ -749,10 +1030,12 @@ export function buildCabin(M, { envMap = null } = {}) {
   meter.rotateX(-0.12);
   meter.name = 'meterScreen';
   screens.push({ mesh: meter, max: 1.1 });
-  const clim = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.022), screenMat(liveTexture(512, 100, drawClimate)));
-  clim.position.set(0.384, 0.81, 0);
-  clim.rotation.set(0, -Math.PI / 2, 0);
-  clim.rotateX(-0.08);
+  const climTex = liveTexture(512, 90, drawClimate);
+  const clim = new THREE.Mesh(new THREE.PlaneGeometry(0.118, 0.019), screenMat(climTex));
+  clim.rotation.y = -Math.PI / 2;
+  clim.position.set(-0.0035, 0.026, 0);
+  cp.add(clim); // in the climate panel's display window
+  clim.name = 'climateScreen';
   screens.push({ mesh: clim, max: 1.0 });
   for (const s of screens) s.mesh.userData.noGlow = true;
 
@@ -769,8 +1052,28 @@ export function buildCabin(M, { envMap = null } = {}) {
     b.position.set(-0.022 + i * 0.022, -0.038, 0.0);
     power.switchGroup.add(b);
   }
-  power.refresh = () => { navTex.userData.redraw(new Date()); };
-  return { cabin, screens, power };
+  // cockpit state drawn on the screens: navigation / CarPlay, gear on the meter, climate on / off
+  const view = { nav: 'map', gear: 'P', ac: true };
+  power.refresh = () => { navTex.userData.redraw(new Date(), view.nav); };
+  const redraw = {
+    nav: (mode) => { view.nav = mode; navTex.userData.redraw(new Date(), mode); },
+    gear: (g) => { view.gear = g; meterTex.userData.redraw(g); },
+    climate: (on) => { view.ac = on; climTex.userData.redraw(on); },
+  };
+  // the moving controls leave the (baked) cabin: they keep their place in car coordinates
+  cabin.updateMatrixWorld(true);
+  const loose = new THREE.Group();
+  for (const s of screens) loose.attach(s.mesh);
+  loose.attach(acKey);
+  for (const g of Object.values(gearKeys)) loose.attach(g.key);
+  const controls = {
+    ac: { group: acKey, cap: acCap, label: acLabel, led: acLed, axis: V(-1, 0, 0), depth: 0.003 },
+    gears: gearKeys,
+    nav,
+  };
+  // the A/C LED stays on the (baked) panel face, but it has to light up: keep it as its own mesh
+  loose.attach(acLed);
+  return { cabin, screens, power, controls, redraw };
 }
 
 /** the switch itself, built facing +z (local): silver ring, knurled bezel, gloss black face */

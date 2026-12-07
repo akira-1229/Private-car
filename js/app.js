@@ -61,13 +61,29 @@ const viewer = new CarViewer($('#viewer'), {
 if (/[?&]debug\b/.test(location.search)) window.__viewer = viewer;
 viewer.onInteract = () => $('#hint').classList.add('hide');
 viewer.onPanel = (id, open, label) => {
-  toast(`${label}を${open ? '開けました' : '閉めました'}`);
+  // the driver's door open from outside: tell how to get in
+  if (id === 'door_fr' && open && !viewer.driver?.active) toast(`${label}を開けました ・ 運転席をダブルタップで乗車`, 2600);
+  else toast(`${label}を${open ? '開けました' : '閉めました'}`);
   // opening the hood shows the engine bay records; closing it puts them away again
   if (id === 'hood' && open) { viewer.select('engine'); openPart('engine'); }
   else if (id === 'hood' && currentView?.id === 'engine') closePanel();
 };
 // POWER switch (right of the steering wheel): a push gimmick only — no record panel
-viewer.onPower = (on) => toast(on ? '⏻ 電源を入れました（POWER ON）' : '⏻ 電源を切りました（POWER OFF）', 1800);
+viewer.onPower = (on) => toast(on ? '⏻ 電源を入れました（POWER ON）・ライト点灯' : '⏻ 電源を切りました（POWER OFF）', 1800);
+// driver mode: double tap on the driver's seat gets in; only then the cockpit controls work
+viewer.onHint = (msg) => toast(msg, 2200);
+viewer.onDriver = (inside) => {
+  $('#btnExitDriver').hidden = !inside;
+  $('#hint').classList.add('hide');
+  if (inside) { closePanel(); toast('🚗 運転席に座りました ・ ドラッグで見回し', 2200); } else toast('運転席から降りました');
+};
+viewer.onControl = (what, value, powered) => {
+  if (!powered) { toast(what === 'nav' ? '電源がOFFです（POWER を押してください）' : '電源がOFFのため操作できません', 1800); return; }
+  if (what === 'ac') toast(value ? '❄ エアコン ON' : 'エアコン OFF');
+  if (what === 'gear') toast({ P: 'P（パーキング）', R: 'R（リバース）', N: 'N（ニュートラル）', D: 'D（ドライブ）' }[value]);
+  if (what === 'nav') toast(value ? 'CarPlay を表示' : 'ナビ（地図）に戻しました');
+};
+$('#btnExitDriver').addEventListener('click', () => viewer.exitDriver());
 let toastTimer = 0;
 function toast(msg, ms = 1400) {
   const el = $('#toast');
