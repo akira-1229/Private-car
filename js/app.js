@@ -217,7 +217,12 @@ const TABS = {
     viewer.select('engine');
     openPart('engine', { title: '点検整備', tab: 'maint' });
   },
-  wash: () => { viewer.select('body'); openPart('body', { title: '洗車清掃', tab: 'wash' }); },
+  wash: () => {
+    viewer.select('body');
+    openPart('body', { title: '洗車清掃', tab: 'wash' });
+    // an open hood is shut (normal closing animation) — after openPart, so onPanel doesn't close the new panel
+    if (viewer.panels?.get('hood')?.target > 0.5) viewer.togglePanel('hood', false);
+  },
   settings: () => openSettings(),
 };
 let activeTab = null;
