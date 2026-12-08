@@ -86,6 +86,7 @@ viewer.onControl = (what, value, powered) => {
   if (what === 'ac') toast(value ? '❄ エアコン ON' : 'エアコン OFF');
   if (what === 'gear') toast({ P: 'P（パーキング）', R: 'R（リバース）', N: 'N（ニュートラル）', D: 'D（ドライブ）' }[value]);
   if (what === 'nav') toast(value ? 'CarPlay を表示' : 'ナビ（地図）に戻しました');
+  if (what === 'epb') toast(value ? 'Ⓟ パーキングブレーキ ON' : 'パーキングブレーキ OFF（解除）');
 };
 let toastTimer = 0;
 function toast(msg, ms = 1400) {

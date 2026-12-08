@@ -10,11 +10,12 @@ import {
   boundaryChains, subsetGeo,
 } from './detail.js';
 import { mergeGeometries } from '../vendor/utils/BufferGeometryUtils.js';
+import { PlanarMirror } from './mirror.js';
 import {
   hEmblem, chromeLettering, chromeMaterial, badgeBlackMaterial, hybridBadge, hybridBlueMaterial, smokedChromeMaterial,
 } from './emblem.js';
 import {
-  interiorMaterials, buildCabin, buildDoorTrim, trunkMatMaterial, gooseneckHinges,
+  interiorMaterials, buildCabin, buildDoorTrim, trunkMatMaterial, gooseneckHinges, roundBox,
 } from './interior.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -1223,20 +1224,109 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
     part('windshield', wipers);
   }
 
-  // ---- dash cam behind the windshield, next to the rear-view mirror (invisible hit area) ----
+  // ---- rear-view mirror and dash cam at the top of the windshield ----
+  // The mirror hangs on a short stem from a base bonded to the glass just under the roof edge
+  // (centre of the car), its glass turned to the driver so that it shows the rear window; the
+  // glass is a real planar mirror in seated mode (js/mirror.js). The dash cam is bonded to the
+  // glass above the mirror's driver-side end (as marked in the owner's screenshot), lens forward.
+  let rearMirror = null;
   {
-    const camHit = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.07, 0.32), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
-    camHit.position.set(0.355, 1.243, 0);
-    camHit.rotation.z = -0.57;
-    part('dashcam', camHit, [0.37, 1.32, 0]);
-    // the camera itself and the rear-view mirror
+    const glassAt = (x, z) => probe.top(x, z, 0); // windshield surface { p, n } (n: outward / up)
+    const onGlass = (obj, x, z, drop = 0) => {
+      // places obj on the inside of the glass: local y = glass normal, local x = up the slope
+      const h = glassAt(x, z);
+      const n = h.n.clone().normalize();
+      const up = V(-1, 0, 0).addScaledVector(n, -V(-1, 0, 0).dot(n)).normalize(); // towards the roof
+      obj.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(up, n, up.clone().cross(n)));
+      obj.position.copy(h.p).addScaledVector(n, -drop);
+      return h;
+    };
+    const black = new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.55, metalness: 0.1 });
+    const at = (m, x, y, z) => { m.position.set(x, y, z); return m; };
+    const rvm = new THREE.Group();
+    rvm.name = 'rearViewMirror';
+    // mount on the glass (centre, just under the roof edge)
+    const mount = new THREE.Group();
+    const mh = onGlass(mount, 0.205, 0, 0.004);
+    mount.add(new THREE.Mesh(roundBox(0.05, 0.008, 0.032, 0.004), black));
+    rvm.add(mount);
+    // mirror head: centre below / behind the mount, glass facing the driver's eye and the rear window
+    const C = V(0.16, 1.262, 0);
+    const eye = V(-0.27, 1.13, 0.37), rear = V(-1.9, 1.2, 0); // aimed at the middle of the rear window
+    const N = eye.clone().sub(C).normalize().add(rear.clone().sub(C).normalize()).normalize();
+    const B = V(0, 1, 0).addScaledVector(N, -N.y).normalize();
+    const A = B.clone().cross(N).normalize();
+    const head = new THREE.Group();
+    head.position.copy(C);
+    head.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(A, B, N));
+    rvm.add(head);
+    const W = 0.255, H = 0.068, R = 0.021;
+    // housing: rounded slab with a domed back, slightly larger than the glass
+    head.add(at(new THREE.Mesh(roundBox(W + 0.012, H + 0.012, 0.022, 0.009), black), 0, 0, -0.011));
+    head.add(at(new THREE.Mesh(roundBox(W - 0.05, H - 0.012, 0.03, 0.012), black), 0, 0.002, -0.02));
+    // glass (rounded rectangle) — the live reflection
+    const sh2 = new THREE.Shape();
+    sh2.moveTo(-W / 2 + R, -H / 2); sh2.lineTo(W / 2 - R, -H / 2); sh2.quadraticCurveTo(W / 2, -H / 2, W / 2, -H / 2 + R);
+    sh2.lineTo(W / 2, H / 2 - R); sh2.quadraticCurveTo(W / 2, H / 2, W / 2 - R, H / 2);
+    sh2.lineTo(-W / 2 + R, H / 2); sh2.quadraticCurveTo(-W / 2, H / 2, -W / 2, H / 2 - R);
+    sh2.lineTo(-W / 2, -H / 2 + R); sh2.quadraticCurveTo(-W / 2, -H / 2, -W / 2 + R, -H / 2);
+    rearMirror = new PlanarMirror(new THREE.ShapeGeometry(sh2, 6), { idleMaterial: mirrorGlass, width: 640 });
+    rearMirror.mesh.position.z = 0.0012;
+    rearMirror.mesh.userData.noGlow = true;
+    head.add(rearMirror.mesh);
+    // stem: from the mount down to the back of the housing (ball joint at its end)
+    head.updateMatrix();
+    const back = V(0, 0.006, -0.03).applyMatrix4(head.matrix);
+    const top = mh.p.clone().addScaledVector(mh.n, -0.008);
+    const stemLen = top.distanceTo(back);
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.008, stemLen, 12), black);
+    stem.position.copy(top).add(back).multiplyScalar(0.5);
+    stem.quaternion.setFromUnitVectors(V(0, 1, 0), top.clone().sub(back).normalize());
+    rvm.add(stem);
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.011, 14, 10), black);
+    ball.position.copy(back);
+    rvm.add(ball);
+    part('interior', rvm);
+
+    // dash cam: bracket on the glass, small body hanging under it, lens through the glass
     const cam = new THREE.Group();
-    const unit = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.045, 0.08), satin);
-    unit.position.set(0.37, 1.2, 0.1);
-    const rvm = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.06, 0.24), satin);
-    rvm.position.set(0.32, 1.17, 0);
-    cam.add(unit, rvm);
+    cam.name = 'dashCam';
+    onGlass(cam, 0.2, 0.112, 0.003);
+    // in cam space: x = up the glass, y = glass normal (outward), z = across
+    cam.add(at(new THREE.Mesh(roundBox(0.036, 0.006, 0.03, 0.003), black), 0, -0.003, 0)); // bonded bracket
+    const body = new THREE.Group();
+    body.position.set(-0.026, -0.018, 0);
+    cam.add(body);
+    // body: ~6 cm wide, 4.5 cm tall, 3 cm deep (local box in cam space, leaning with the glass)
+    body.add(new THREE.Mesh(roundBox(0.046, 0.03, 0.062, 0.008), black));
+    // lens on the face towards the glass: barrel, glass and a thin silver ring
+    const lens = new THREE.Group();
+    lens.position.set(-0.004, 0.0145, 0.012);
+    body.add(lens);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.0095, 0.011, 0.006, 24), black);
+    barrel.position.y = 0.002;
+    lens.add(barrel);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.0085, 0.0012, 8, 28), new THREE.MeshStandardMaterial({ color: 0xb8bec6, metalness: 1, roughness: 0.25 }));
+    ring.rotation.x = Math.PI / 2; ring.position.y = 0.0052;
+    lens.add(ring);
+    const lensGlass = new THREE.Mesh(new THREE.CircleGeometry(0.0072, 24), new THREE.MeshPhysicalMaterial({ color: 0x0a1424, roughness: 0.05, metalness: 0.3, clearcoat: 1 }));
+    lensGlass.rotation.x = -Math.PI / 2; lensGlass.position.y = 0.0054;
+    lens.add(lensGlass);
+    // back (cabin side): small screen and a red recording LED
+    const scr = new THREE.Mesh(new THREE.PlaneGeometry(0.03, 0.04), new THREE.MeshStandardMaterial({ color: 0x05070a, roughness: 0.15, metalness: 0.2 }));
+    scr.rotation.x = Math.PI / 2; scr.position.set(0, -0.0152, 0.0);
+    body.add(scr);
+    const led = new THREE.Mesh(new THREE.SphereGeometry(0.0016, 8, 6), new THREE.MeshStandardMaterial({ color: 0x400000, emissive: 0xff2020, emissiveIntensity: 1.2 }));
+    led.position.set(0.017, -0.0152, -0.025);
+    body.add(led);
     part('dashcam', cam);
+    // generous invisible tap area round the camera
+    cam.updateMatrixWorld(true);
+    const hitC = body.getWorldPosition(V(0, 0, 0));
+    const camHit = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 8), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+    camHit.position.copy(hitC);
+    camHit.userData.noGlow = true;
+    part('dashcam', camHit, [hitC.x - 0.02, hitC.y + 0.03, hitC.z]);
   }
 
   // =============================================================================================
@@ -1303,6 +1393,7 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
     part('ctl-ac', controls.ac.group);
     part('interior', controls.ac.led);
     for (const [g, k] of Object.entries(controls.gears)) part(`ctl-gear-${g}`, k.key);
+    part('ctl-epb', controls.epb.key);
     power = { ...pw, screens, controls, redraw };
   }
 
@@ -1335,7 +1426,7 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
     part(id, w, [x, WHEELS.r + 0.05, sd * 1.04]);
   }
 
-  return { panels, wheels, paint, power };
+  return { panels, wheels, paint, power, rearMirror };
 }
 
 // 18-inch wheel: face on +Z (mirrored for the left side)

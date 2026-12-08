@@ -131,7 +131,7 @@ export class CarViewer {
     this.plateTex = new THREE.CanvasTexture(document.createElement('canvas'));
     this.plateTex.colorSpace = THREE.SRGBColorSpace;
     this.plateTex.anisotropy = 8;
-    const { panels, wheels, power } = buildModel({
+    const { panels, wheels, power, rearMirror } = buildModel({
       car: this.car,
       bodyColor,
       plateTex: this.plateTex,
@@ -140,10 +140,14 @@ export class CarViewer {
     });
     this.panels = panels;
     this.wheels = wheels;
+    // rear-view mirror: live planar reflection while seated (see #tickMirror)
+    this.rearMirror = rearMirror || null;
+    this.mirrorEvery = 2; // re-render the reflection every n-th frame (the eye is fixed while seated)
+    this._mirrorFrame = 0;
     // POWER switch: press animation + screens that light up (see pressPower)
     this.power = power ? { ...power, on: false, level: 0, pressT: 1, rest: power.cap.position.clone() } : null;
     // cockpit state (driver mode controls): climate on / off, selected gear, CarPlay on the navigation
-    this.cockpit = { ac: true, gear: 'P', carplay: false };
+    this.cockpit = { ac: true, gear: 'P', carplay: false, epb: true };
     this.presses = []; // running press animations of the cockpit keys
     // seated mode (any of the four seats; the cockpit controls only work from the driver's seat)
     this.driver = { active: false, seat: null, anim: null, yaw: 0.12, pitch: -0.36 };
@@ -414,7 +418,8 @@ export class CarViewer {
 
   /**
    * Operates a cockpit control (driver mode): 'power-switch', 'ctl-ac' (climate ON/OFF),
-   * 'ctl-gear-P|R|N|D' and 'ctl-nav' (CarPlay <-> map). Keys dip in even with the power off,
+   * 'ctl-gear-P|R|N|D', 'ctl-epb' (electric parking brake: the switch is pulled up a little and
+   * the brake toggles ON / OFF) and 'ctl-nav' (CarPlay <-> map). Keys dip in even with the power off,
    * but only switch something while the power is on (as in the real car).
    */
   pressControl(id) {
@@ -437,6 +442,10 @@ export class CarViewer {
       dip(ctl.gears[g]);
       what = 'gear';
       if (pw.on) { cp.gear = g; pw.redraw.gear(g); value = g; }
+    } else if (id === 'ctl-epb') {
+      dip(ctl.epb);
+      what = 'epb';
+      if (pw.on) { cp.epb = !cp.epb; pw.redraw.epb(cp.epb); value = cp.epb; }
     } else if (id === 'ctl-nav') {
       what = 'nav';
       if (pw.on) { cp.carplay = !cp.carplay; pw.redraw.nav(cp.carplay ? 'carplay' : 'map'); value = cp.carplay; }
@@ -754,7 +763,23 @@ export class CarViewer {
     }
     if (!seated) this.controls.update();
     this.garage?.userData.update(this.camera);
+    this.#tickMirror();
     this.renderer.render(this.scene, this.camera);
+  }
+
+  // The rear-view mirror reflects for real only while seated (camera at rest at the seat's eye
+  // point, in front of the glass); otherwise it shows a plain mirror material and costs nothing.
+  #tickMirror() {
+    const m = this.rearMirror;
+    if (!m) return;
+    const d = this.driver;
+    const live = !!(d?.active && !d.anim && m.faces(this.camera.position));
+    m.setLive(live);
+    if (!live) return;
+    const fresh = !m._eyeKey; // just switched on: render now
+    this._mirrorFrame++;
+    if (!fresh && this._mirrorFrame % Math.max(1, this.mirrorEvery) !== 0) return;
+    m.update(this.renderer, this.scene, this.camera.position);
   }
 
   // POWER switch: dip of the button (about 0.3 s) and the screens fading in / out
@@ -803,17 +828,20 @@ export class CarViewer {
       }
       set(ctl.ac.label, pw.level * (cp.ac ? 0.55 : 0.08));
       set(ctl.ac.led, pw.level * (cp.ac ? 2.4 : 0));
+      if (ctl.epb) for (const l of ctl.epb.lamps) set(l, pw.level * (cp.epb ? 2.6 : 0));
     }
     pw.applied = pw.level;
   }
 
-  // dip of the cockpit keys (climate ON/OFF, gear keys): in, hold, spring back in ~0.3 s
+  // dip of the cockpit keys (climate ON/OFF, gear keys): in, hold, spring back in ~0.3 s;
+  // the parking brake switch instead comes up (negative depth) and tips at its front edge (tilt)
   #tickPresses(dt) {
     if (!this.presses.length) return;
     for (const q of this.presses) {
       q.t = Math.min(1, q.t + dt / 0.3);
       const k = q.t < 0.3 ? q.t / 0.3 : q.t < 0.55 ? 1 : 1 - (q.t - 0.55) / 0.45;
       q.k.cap.position.copy(q.k.rest).addScaledVector(q.k.axis, -q.k.depth * Math.max(0, k));
+      if (q.k.tilt) q.k.cap.rotation.z = q.k.tilt * Math.max(0, k);
     }
     this.presses = this.presses.filter((q) => q.t < 1);
   }

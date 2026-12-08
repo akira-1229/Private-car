@@ -5,7 +5,8 @@
 // - dashboard: suede wing across the passenger side (stitched, flowing down into the console),
 //   centre vents over the navigation screen, climate panel with two dials, side vents
 // - leather steering wheel with the H emblem and spoke switches, TFT meter under a brow
-// - floating centre console with the push-button shift, leather armrest and rear vents
+// - centre console: push-button shift column with the parking brake / BRAKE HOLD, open phone
+//   tray with USB / 12 V sockets and ECON / SPORT / EV keys, leather armrest and rear vents
 // - door trims (front and rear): leather top, suede band with stitching, armrest with window
 //   switches, chrome inner handle, door pocket
 // - POWER switch right of the steering wheel (silver ring, gloss black face, "POWER" + power mark)
@@ -460,7 +461,7 @@ function drawCarPlay(c, W, H, now = new Date()) {
 }
 
 /** TFT meter: power gauge, speed, READY, battery / fuel */
-function drawMeter(c, W, H, gear = 'P') {
+function drawMeter(c, W, H, gear = 'P', epb = true) {
   c.fillStyle = '#05080c';
   c.fillRect(0, 0, W, H);
   const arc = (cx, cy, r, a0, a1, col, w) => { c.strokeStyle = col; c.lineWidth = w; c.beginPath(); c.arc(cx, cy, r, a0, a1); c.stroke(); };
@@ -493,6 +494,14 @@ function drawMeter(c, W, H, gear = 'P') {
     c.fillStyle = sel ? (g === 'R' ? '#ffb02e' : '#ffffff') : '#4a5560';
     c.fillText(g, x, 292);
   });
+  // parking brake applied: red (P) warning lamp left of the shift position
+  if (epb) {
+    const x = W / 2 - 150, y = 290;
+    c.strokeStyle = c.fillStyle = '#ff2a2a'; c.lineWidth = 4;
+    c.beginPath(); c.arc(x, y, 17, 0, Math.PI * 2); c.stroke();
+    for (const a of [0, Math.PI]) { c.beginPath(); c.arc(x, y, 25, a - 0.8, a + 0.8); c.stroke(); }
+    c.font = '800 22px Arial, sans-serif'; c.fillText('P', x, y + 1);
+  }
 }
 
 function drawClimate(c, W, H, ac = true) {
@@ -513,6 +522,20 @@ function drawClimate(c, W, H, ac = true) {
   for (let i = 0; i < 6; i++) { c.fillStyle = i < 4 ? '#e8f3ff' : '#2a3440'; c.fillRect(W * 0.29 + i * 14, H / 2 + 20 - i * 6, 9, 10 + i * 6); }
   c.textAlign = 'center'; c.font = '700 36px Arial, sans-serif'; c.fillStyle = '#7fc4ff';
   c.fillText('AUTO', W * 0.6, H / 2);
+}
+
+// rubber mat of the console tray: fine dimples, a smooth border band
+function trayMatTexture() {
+  return canvas(448, 256, (c, w, h) => {
+    c.fillStyle = '#16171a'; c.fillRect(0, 0, w, h);
+    const r = rng(7);
+    for (let y = 22; y < h - 22; y += 6) for (let x = 22 + ((y / 6) % 2) * 3; x < w - 22; x += 6) {
+      c.fillStyle = r() < 0.5 ? '#0c0d0f' : '#1f2024';
+      c.fillRect(x, y, 3, 3);
+    }
+    c.strokeStyle = '#25272b'; c.lineWidth = 10;
+    c.strokeRect(9, 9, w - 18, h - 18);
+  });
 }
 
 function liveTexture(w, h, draw) {
@@ -886,9 +909,6 @@ export function buildCabin(M, { envMap = null } = {}) {
   acHit.position.set(-0.006, 0, 0);
   acHit.userData.noGlow = true;
   acKey.add(acHit);
-  // lower stack running into the console
-  add(roundBox(0.2, 0.17, 0.26, 0.025), M.plastic, 0.3, 0.66, 0);
-  add(roundBox(0.012, 0.03, 0.06, 0.006), M.piano, 0.398, 0.725, 0.06); // USB / 12V lid
   // steering column
   add(new THREE.CylinderGeometry(0.026, 0.032, 0.2, 16), M.plastic, 0.3, 0.84, 0.37, 0, 0, Math.PI / 2 + 0.42);
   add(roundBox(0.13, 0.07, 0.095, 0.03), M.plastic, 0.35, 0.815, 0.37, 0, 0, -0.42);
@@ -921,22 +941,24 @@ export function buildCabin(M, { envMap = null } = {}) {
     add(roundBox(0.025, 0.05, 0.07, 0.012), M.leather, 0.004, -0.085, 0, 0, 0, 0, sw);
   }
 
-  // ---------------- centre console (floating bridge, shift buttons, armrest, rear vents) ----------------
-  // bridge with the push-button shift on its sloping top
-  add(roundBox(0.18, 0.04, 0.24, 0.016), M.plastic, 0.17, 0.64, 0, 0, 0, 0.12);
-  // push-button shift (from the photo): a gloss-black column with P / R / N / D one behind the
-  // other (P at the front, the large D with a chrome ring), the electric parking brake key behind
-  // them; ECON / SPORT / EV keys beside the column. The gear keys are tap targets in driver mode.
+  // ---------------- centre console (shift column, phone tray, armrest, rear vents) ----------------
+  // From the photo of the real console (seen from above, front at the top):
+  //  right (driver side): a gloss-black column with the shift keys P / R / N / D one behind the
+  //    other (P at the front), then the electric parking brake switch (pull up) and BRAKE HOLD;
+  //  left: an open tray under the climate panel (slightly sunk, rubber mat with three ribs along
+  //    the car) — a phone lies there; USB / 12 V sockets in the wall in front of it, and the
+  //    ECON / SPORT / EV keys behind it.
+  // The top is built in its own frame `sh`: x = towards the front (the top falls ~0.2 rad to the
+  // rear), y = up from the top surface, z = across the car (+z = driver side).
+  // The gear keys and the parking brake switch are tap targets in driver mode.
   const gearKeys = {};
+  let epb = null;
   const sh = new THREE.Group();
-  sh.position.set(0.17, 0.64, 0);
-  sh.rotation.z = 0.12;
+  sh.position.set(0.235, 0.676, 0);
+  sh.rotation.z = 0.2;
   cabin.add(sh);
   {
     const add2 = (geo, mat, x, y, z, parent = sh) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); parent.add(m); return m; };
-    // (the lower stack starts at x = 0.2, so the column runs back from there over the cup holders)
-    add2(roundBox(0.138, 0.012, 0.074, 0.006), M.piano, -0.041, 0.024, 0); // column
-    add2(roundBox(0.14, 0.004, 0.076, 0.002), M.satinSilver, -0.041, 0.0195, 0); // thin bright edge round its foot
     const label = (text, opts) => new THREE.MeshStandardMaterial({ map: keyLabel(text, opts), transparent: true, alphaTest: 0.3, roughness: 0.5, depthWrite: false });
     const top = (mat, w, d, x, z, y, parent = sh) => {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
@@ -945,11 +967,42 @@ export function buildCabin(M, { envMap = null } = {}) {
       parent.add(m);
       return m;
     };
-    // gear keys: [gear, x, length (x), width (z), indicator colour]
-    for (const [gear, x, len, wid, col] of [['P', 0.016, 0.017, 0.042, 0xff2020], ['R', -0.008, 0.022, 0.042, 0xffffff], ['N', -0.032, 0.017, 0.042, 0xffffff], ['D', -0.062, 0.026, 0.046, 0xffffff]]) {
+    const ZC = 0.058; // centre line of the shift column
+    // body under the top (closed down to the tunnel), the deck round the tray and the column
+    add2(roundBox(0.31, 0.24, 0.256, 0.012), M.plastic, 0.003, -0.147, 0);
+    add2(roundBox(0.31, 0.02, 0.11, 0.008), M.softTop, 0.003, -0.01, 0.073); // under the column (driver side)
+    add2(roundBox(0.11, 0.02, 0.15, 0.008), M.softTop, -0.095, -0.01, -0.053); // behind the tray
+    // ---- tray: sunk floor, rim on the passenger side, rubber mat with three raised ribs ----
+    add2(roundBox(0.205, 0.012, 0.15, 0.004), M.plastic, 0.055, -0.026, -0.053);
+    add2(roundBox(0.205, 0.022, 0.01, 0.004), M.softTop, 0.055, -0.011, -0.123); // outer rim
+    const trayMat = add2(roundBox(0.188, 0.003, 0.108, 0.008), new THREE.MeshStandardMaterial({ map: trayMatTexture(), roughness: 0.95, side: THREE.DoubleSide }), 0.058, -0.0185, -0.057);
+    trayMat.name = 'trayMat';
+    for (const z of [-0.08, -0.057, -0.034]) add2(roundBox(0.1, 0.0035, 0.0055, 0.0015), M.mat, 0.085, -0.0165, z); // ribs
+    // ---- ECON / SPORT / EV behind the tray ----
+    for (const [txt, z, col] of [['ECON', -0.099, '#39d96a'], ['SPORT', -0.059, '#e9ebee'], ['EV', -0.019, '#e9ebee']]) {
+      add2(roundBox(0.034, 0.007, 0.036, 0.003), M.keyGrey, -0.068, 0.0025, z);
+      top(label(txt, txt === 'ECON'
+        ? { icon: (c, w, h) => {
+          // leaf (green) over the word
+          c.beginPath(); c.ellipse(w / 2 - 9, h * 0.3, 9, 5, -0.6, 0, Math.PI * 2); c.fill();
+          c.beginPath(); c.ellipse(w / 2 + 9, h * 0.3, 9, 5, 0.6, 0, Math.PI * 2); c.fill();
+          c.fillRect(w / 2 - 2, h * 0.3, 4, 16);
+          c.font = '700 28px Arial, sans-serif'; c.fillText('ECON', w / 2, h * 0.72);
+        }, color: col }
+        : txt === 'EV' ? { icon: (c, w, h) => {
+          c.lineWidth = 4; c.beginPath(); c.moveTo(w / 2 - 26, h * 0.78); c.lineTo(w / 2 - 22, h * 0.32); c.quadraticCurveTo(w / 2, h * 0.12, w / 2 + 22, h * 0.32); c.lineTo(w / 2 + 26, h * 0.78); c.stroke();
+          c.font = 'italic 700 26px Arial, sans-serif'; c.fillText('EV', w / 2, h * 0.56);
+        }, color: col } : { size: 26, color: col }), 0.03, 0.032, -0.068, z, 0.0064);
+    }
+    // ---- shift column: gloss black with a thin bright edge, standing a little proud of the deck ----
+    add2(roundBox(0.302, 0.016, 0.08, 0.007), M.piano, 0.003, 0.006, ZC);
+    add2(roundBox(0.306, 0.004, 0.084, 0.002), M.satinSilver, 0.003, 0.0, ZC);
+    add2(roundBox(0.05, 0.004, 0.062, 0.003), M.vent, -0.022, 0.0135, ZC); // smoked recess between D and the brake switch
+    // gear keys: [gear, x, length (x), width (z), indicator colour] — P at the front
+    for (const [gear, x, len, wid, col] of [['P', 0.131, 0.018, 0.046, 0xff2020], ['R', 0.106, 0.024, 0.046, 0xffffff], ['N', 0.075, 0.019, 0.046, 0xffffff], ['D', 0.04, 0.027, 0.048, 0xffffff]]) {
       const key = new THREE.Group();
       key.name = `gear${gear}`;
-      key.position.set(x, 0.03, 0);
+      key.position.set(x, 0.014, ZC);
       sh.add(key);
       if (gear === 'D') add2(roundBox(len + 0.008, 0.004, wid + 0.008, 0.004), M.chrome, 0, 0.0, 0, key); // chrome ring round D
       const cap = new THREE.Group();
@@ -969,24 +1022,63 @@ export function buildCabin(M, { envMap = null } = {}) {
         l.name = 'gearLamp';
         lamps.push(l);
       }
-      const hit = add2(new THREE.BoxGeometry(len + 0.004, 0.016, wid + 0.006), new THREE.MeshBasicMaterial({ visible: false }), 0, 0.004, 0, key);
+      const hit = add2(new THREE.BoxGeometry(len + 0.003, 0.01, wid + 0.006), new THREE.MeshBasicMaterial({ visible: false }), 0, 0.003, 0, key); // no taller than the cap: it must not cover the key in front
       hit.userData.noGlow = true;
       gearKeys[gear] = { key, cap, label: lab, lamps, axis: V(0, 1, 0), depth: 0.003 };
     }
-    // R pull tab arrow and the parking brake key behind the gears (looks only)
-    add2(roundBox(0.02, 0.008, 0.038, 0.003), M.keyGrey, -0.095, 0.032, 0);
-    top(label('', { icon: (c, w, h) => {
-      c.lineWidth = 6; c.beginPath(); c.arc(w / 2, h / 2, 30, 0, Math.PI * 2); c.stroke();
-      c.font = '700 34px Arial, sans-serif'; c.fillText('P', w / 2, h / 2 + 2);
-    } }), 0.016, 0.022, -0.095, 0, 0.0362);
-    // ECON / SPORT / EV on the bridge beside the column (left of it)
-    for (const [txt, x, col] of [['ECON', 0.012, '#39d96a'], ['SPORT', -0.02, '#e9ebee'], ['EV', -0.052, '#e9ebee']]) {
-      add2(roundBox(0.026, 0.007, 0.03, 0.003), M.keyGrey, x, 0.022, -0.075);
-      top(label(txt, { size: txt.length > 3 ? 26 : 34, color: col }), 0.022, 0.026, x, -0.075, 0.0262);
+    // R is a pull-back tab: small arrow under the letter
+    top(label('', { icon: (c, w, h) => { c.beginPath(); c.moveTo(w / 2 - 10, 0); c.lineTo(w / 2 + 10, 0); c.lineTo(w / 2, 14); c.fill(); } }), 0.008, 0.012, 0.0935, ZC, 0.0208);
+    // ---- electric parking brake: a switch in a recess, pulled up at its front edge (tap target) ----
+    add2(roundBox(0.052, 0.004, 0.062, 0.004), M.vent, -0.066, 0.0135, ZC);
+    {
+      const key = new THREE.Group();
+      key.name = 'epbKey';
+      key.position.set(-0.066, 0.014, ZC);
+      sh.add(key);
+      const cap = new THREE.Group();
+      cap.position.set(-0.022, 0, 0); // pivot at the rear edge: the front edge comes up when pulled
+      key.add(cap);
+      add2(roundBox(0.046, 0.009, 0.054, 0.003), M.keyGrey, 0.022, 0.0025, 0, cap);
+      top(label('', { icon: (c, w, h) => {
+        c.lineWidth = 5; c.beginPath(); c.arc(w / 2, h / 2, 26, 0, Math.PI * 2); c.stroke();
+        for (const s of [-1, 1]) { c.beginPath(); c.arc(w / 2, h / 2, 38, s > 0 ? -0.75 : Math.PI - 0.75, s > 0 ? 0.75 : Math.PI + 0.75); c.stroke(); }
+        c.font = '700 30px Arial, sans-serif'; c.fillText('P', w / 2, h / 2 + 2);
+      } }), 0.02, 0.026, 0.016, 0, 0.0072, cap);
+      // indicator (orange line in the front half of the switch): lit while the brake is applied
+      const lamp = add2(new THREE.BoxGeometry(0.0022, 0.0012, 0.014), new THREE.MeshStandardMaterial({ color: 0x2a1a10, emissive: 0xff7a1a, emissiveIntensity: 0 }), 0.037, 0.0072, 0, cap);
+      lamp.name = 'epbLamp';
+      const hit = add2(new THREE.BoxGeometry(0.05, 0.012, 0.06), new THREE.MeshBasicMaterial({ visible: false }), 0, 0.004, 0, key);
+      hit.userData.noGlow = true;
+      epb = { key, cap, lamps: [lamp], axis: V(0, 1, 0), depth: -0.0022, tilt: 0.16 };
+    }
+    // ---- BRAKE HOLD (looks only) ----
+    add2(roundBox(0.024, 0.008, 0.052, 0.003), M.keyGrey, -0.118, 0.0165, ZC);
+    top(label('BRAKE', { sub: 'HOLD', size: 34, color: '#d7dade' }), 0.02, 0.03, -0.118, ZC, 0.0207);
+  }
+  // wall in front of the tray (under the climate panel) with the 12 V socket and two USB ports
+  add(roundBox(0.012, 0.302, 0.256, 0.004), M.plastic, 0.398, 0.591, 0);
+  {
+    const sock = new THREE.Group();
+    sock.position.set(0.392, 0.713, -0.082);
+    cabin.add(sock);
+    const cyl = (r, l, mat, x) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, l, 24), mat); m.rotation.z = Math.PI / 2; m.position.x = x; sock.add(m); return m; };
+    cyl(0.0125, 0.004, M.satinSilver, -0.001); // rim
+    cyl(0.0105, 0.005, M.vent, -0.0015); // socket hole
+    const lid = new THREE.Mesh(roundBox(0.005, 0.01, 0.03, 0.002), M.keyGrey); // hinged lid flipped up
+    lid.position.set(-0.003, 0.02, 0);
+    sock.add(lid);
+    const usb = new THREE.Group();
+    usb.position.set(0.392, 0.714, -0.04);
+    cabin.add(usb);
+    const bz = new THREE.Mesh(roundBox(0.004, 0.04, 0.024, 0.003), M.keyGrey);
+    usb.add(bz);
+    for (const y of [0.009, -0.009]) {
+      const s = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.0045, 0.012), M.vent);
+      s.position.set(-0.0015, y, 0);
+      usb.add(s);
     }
   }
-  // open tray under the bridge and the console walls
-  add(roundBox(0.3, 0.02, 0.22, 0.01), M.plastic, 0.12, 0.43, 0);
+  // console walls behind it (round the cup holders / storage box)
   for (const s of [1, -1]) {
     add(roundBox(0.82, 0.28, 0.025, 0.012), M.plastic, -0.12, 0.5, s * 0.125);
   }
@@ -1053,11 +1145,12 @@ export function buildCabin(M, { envMap = null } = {}) {
     power.switchGroup.add(b);
   }
   // cockpit state drawn on the screens: navigation / CarPlay, gear on the meter, climate on / off
-  const view = { nav: 'map', gear: 'P', ac: true };
+  const view = { nav: 'map', gear: 'P', ac: true, epb: true };
   power.refresh = () => { navTex.userData.redraw(new Date(), view.nav); };
   const redraw = {
     nav: (mode) => { view.nav = mode; navTex.userData.redraw(new Date(), mode); },
-    gear: (g) => { view.gear = g; meterTex.userData.redraw(g); },
+    gear: (g) => { view.gear = g; meterTex.userData.redraw(g, view.epb); },
+    epb: (on) => { view.epb = on; meterTex.userData.redraw(view.gear, on); },
     climate: (on) => { view.ac = on; climTex.userData.redraw(on); },
   };
   // the moving controls leave the (baked) cabin: they keep their place in car coordinates
@@ -1066,9 +1159,11 @@ export function buildCabin(M, { envMap = null } = {}) {
   for (const s of screens) loose.attach(s.mesh);
   loose.attach(acKey);
   for (const g of Object.values(gearKeys)) loose.attach(g.key);
+  loose.attach(epb.key);
   const controls = {
     ac: { group: acKey, cap: acCap, label: acLabel, led: acLed, axis: V(-1, 0, 0), depth: 0.003 },
     gears: gearKeys,
+    epb,
     nav,
   };
   // the A/C LED stays on the (baked) panel face, but it has to light up: keep it as its own mesh
