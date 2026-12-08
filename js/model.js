@@ -153,7 +153,10 @@ export function buildModel({ part, car, bodyColor, plateTex, envMap = null }) {
   const shell = new THREE.Mesh(g.paint, paint);
   shell.userData.shell = true;
   body.add(shell);
-  const liningMesh = new THREE.Mesh(g.paint, lining);
+  // inner face of the shell: cut at the doors and the trunk lid like the paint — each door / the lid
+  // carries its own piece (door `trim`, lid lining). Uncut, the piece left behind stood as a dark
+  // wall in the door opening when seen from inside with the door open.
+  const liningMesh = new THREE.Mesh(g.paint, clipMaterial(lining.clone(), { cut: [...doorPaintCuts, TRUNK] }));
   liningMesh.userData.noGlow = true;
   liningMesh.userData.shell = true;
   body.add(liningMesh);
